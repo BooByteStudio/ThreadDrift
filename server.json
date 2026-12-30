@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.BooByteStudio/threaddrift",
+  "title": "BooByte ThreadDrift",
+  "description": "Zero-dep local AI thread archive, topic-drift chaptering, and OTP-safe FTS5 MCP recall.",
+  "repository": {
+    "url": "https://github.com/BooByteStudio/ThreadDrift",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "threaddrift",
+      "version": "1.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "--mcp"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,512 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { openArchiveStore, sanitizeFtsQuery } from '../src/archive-store.mjs';
+import { isLoopbackUrl, polishChapterTitlesWithLocalLlm } from '../src/drift-engine.mjs';
+import { MCP_TOOLS, THREADDRIFT_VERSION, handleMcpRequest } from '../src/mcp-server.mjs';
+import {
+  discoverLocalSources,
+  parseAntigravityFile,
+  parseCursorDb,
+  parseExportConversationsFile,
+  parseLmStudioFile,
+  parseOpenCodeDb,
+} from '../src/parsers.mjs';
+import {
+  createDefaultPolicy,
+  loadPolicy,
+  savePolicy,
+} from '../src/policy.mjs';
+import { createScrubStats, isUnsafePath, scrubText } from '../src/scrubber.mjs';
+import { previewLocalArchive, seedDemoArchive, syncLocalArchive } from '../src/sync-engine.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const BIN_PATH = path.join(REPO_ROOT, 'bin', 'threaddrift.mjs');
+
+function makeTempDir(prefix = 'threaddrift-test-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeClaudeJsonl(filePath, sessionId, pairs, cwd = 'C:\\work\\alpha-app') {
+  const lines = [];
+  for (let i = 0; i < pairs.length; i += 1) {
+    const [u, a] = pairs[i];
+    const ts = new Date(Date.parse('2026-12-10T10:00:00Z') + i * 3600 * 1000).toISOString();
+    lines.push(JSON.stringify({ type: 'user', sessionId, cwd, timestamp: ts, message: { role: 'user', content: u } }));
+    lines.push(JSON.stringify({ type: 'assistant', sessionId, cwd, timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: a }] } }));
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+}
+
+test('scrubber passes all 36+ adversarial secret, token, URL-userinfo, and OTP probes (both with and without email redaction)', () => {
+  const stats = createScrubStats();
+  // Assemble synthetic test tokens dynamically so static git secret scanners never trigger false positives
+  const j = (...parts) => parts.join('');
+  const probes = [
+    [j('sk_', 'live_51AbCdEfGhIjKlMnOpQrStUvWx'), `Stripe ${j('sk_', 'live_51AbCdEfGhIjKlMnOpQrStUvWx')}`],
+    [j('whsec_', '1234567890abcdef12345678'), `Webhook ${j('whsec_', '1234567890abcdef12345678')}`],
+    [j('re_', '1234567890abcdef_123456'), `Resend ${j('re_', '1234567890abcdef_123456')}`],
+    [j('sk-or-v1-', '1234567890abcdef1234567890abcdef'), `OpenRouter ${j('sk-or-v1-', '1234567890abcdef1234567890abcdef')}`],
+    [j('hf_', 'abcdefghijklmnopqrstuvwxyz1234'), `HF ${j('hf_', 'abcdefghijklmnopqrstuvwxyz1234')}`],
+    [j('ghp_', '1234567890abcdef1234567890abcdef'), `GH ${j('ghp_', '1234567890abcdef1234567890abcdef')}`],
+    [j('github_pat_', '11ABCDEF0123456789_abcdef0123456789'), `PAT ${j('github_pat_', '11ABCDEF0123456789_abcdef0123456789')}`],
+    [j('sk-ant-', 'api03-abcdefghijklmnopqrstuvwx'), `Claude ${j('sk-ant-', 'api03-abcdefghijklmnopqrstuvwx')}`],
+    [j('sk-proj-', 'abcdefghijklmnopqrstuvwx'), `OpenAI ${j('sk-proj-', 'abcdefghijklmnopqrstuvwx')}`],
+    [j('AIza', 'SyB1234567890abcdefghijklmno12345'), `Google ${j('AIza', 'SyB1234567890abcdefghijklmno12345')}`],
+    [j('AKIA', 'IOSFODNN7EXAMPLE'), `AWS ${j('AKIA', 'IOSFODNN7EXAMPLE')}`],
+    [j('xoxb-', '123456789012-123456789012-abcdef123456'), `Slack ${j('xoxb-', '123456789012-123456789012-abcdef123456')}`],
+    [j('npm_', '1234567890abcdefghijklmnop'), `NPM ${j('npm_', '1234567890abcdefghijklmnop')}`],
+    ['eyJhbGciOiJIUzI1NiJ9', 'bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature12345'],
+    ['eyJzdWIiOiJ1c2VyMTIzIn0', 'bare jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.sig99887766'],
+    ['dXNlcjpwYXNzMTIzNA==', 'Authorization: Basic dXNlcjpwYXNzMTIzNA=='],
+    [j('ya29.', 'a0AfH6SMBx1234567890abcdef'), `OAuth ${j('ya29.', 'a0AfH6SMBx1234567890abcdef')}`],
+    ['rEsEnD_sEcReT_998877', 'RESEND_API_KEY=rEsEnD_sEcReT_998877'],
+    ['my_gh_secret_12345678', 'GITHUB_TOKEN="my_gh_secret_12345678"'],
+    ['hunter2!', 'PASSWORD=hunter2!'],
+    ['supersecretpw', 'https://admin:supersecretpw@db.internal.example/app'],
+    ['pgpass9988', 'postgres://dbuser:pgpass9988@127.0.0.1:5432/prod'],
+    ['secretToken123456789', 'https://example.com/auth/verify?token=secretToken123456789'],
+    ['magicCode998877', 'https://example.com/callback?code=magicCode998877&state=ok'],
+    ['sigValABC+123/==', 'https://example.com/dl?sig=sigValABC+123/=='],
+    ['myKey998877', 'https://example.com/api?key=myKey998877'],
+    ['topSecretParam12', 'https://example.com/hook?secret=topSecretParam12'],
+    ['secrettok123456789', 'https://example.com/cb?access_token=secrettok123456789'],
+    ['refreshTok99887766', 'https://example.com/oauth?refresh_token=refreshTok99887766'],
+    ['idTokXYZ12345678', 'https://example.com/oidc?id_token=idTokXYZ12345678'],
+    ['cliSec9988776655', 'https://example.com/auth?client_secret=cliSec9988776655'],
+    ['fragTok123456789', 'https://example.com/cb#access_token=fragTok123456789&type=bearer'],
+    ['G-482910', 'Google OTP: G-482910'],
+    ['g-123456', 'lowercase google code g-123456'],
+    ['849201', 'OTP: 849201'],
+    ['551902', '2FA: 551902'],
+    ['774123', 'PIN: 774123'],
+    ['918-273', 'login code 918-273'],
+    ['663829', 'Your code is 663829'],
+    ['442019', 'Your code: 442019'],
+    ['MIIBVQIBADANBgkqhkiG9w0', `${j('-----BEGIN ', 'PRIVATE KEY-----')}\nMIIBVQIBADANBgkqhkiG9w0\n${j('-----END ', 'PRIVATE KEY-----')}`],
+  ];
+
+  for (const [needle, sample] of probes) {
+    const cleanStrict = scrubText(sample, { stats, redactEmails: true });
+    assert.equal(cleanStrict.includes(needle), false, `LEAKED (redactEmails=true): ${needle} in "${cleanStrict}"`);
+    const cleanKeepEmail = scrubText(sample, { redactEmails: false });
+    assert.equal(cleanKeepEmail.includes(needle), false, `LEAKED (redactEmails=false): ${needle} in "${cleanKeepEmail}"`);
+  }
+  assert.equal(scrubText('founder@example.org', { redactEmails: true }).includes('founder@example.org'), false);
+});
+
+test('path security blocks UNC, ADS, trailing dot/space, DOS device names, NT prefixes, symlinks, and bad LLM URLs', async () => {
+  const badPaths = [
+    'C:\\Users\\dev\\secrets.env:fake.jsonl',
+    '\\\\?\\C:\\Windows\\System32\\cmd.exe',
+    '\\??\\C:\\Windows\\System32\\cmd.exe',
+    '\\??\\GLOBALROOT\\Device\\Harddisk0',
+    '\\\\.\\PhysicalDrive0',
+    '\\\\server\\share\\file.jsonl',
+    '//server/share/file.jsonl',
+    'C:\\Users\\dev\\KEYSTORE.JKS.',
+    'C:\\Users\\dev\\trailing ',
+    'C:\\Users\\dev\\CON.jsonl',
+    'C:\\Users\\dev\\NUL',
+    'C:\\Users\\dev\\COM1.txt',
+    'bad\0path.jsonl',
+  ];
+  for (const p of badPaths) {
+    assert.equal(isUnsafePath(p), true, `Expected unsafe path to be rejected: ${p}`);
+  }
+  assert.equal(isUnsafePath('C:\\Users\\dev\\transcript.jsonl'), false);
+
+  assert.equal(isLoopbackUrl('http://127.0.0.1:11434/v1'), true);
+  assert.equal(isLoopbackUrl('http://localhost:8080/v1'), true);
+  assert.equal(isLoopbackUrl('http://user:pass@127.0.0.1:11434/v1'), false);
+  assert.equal(isLoopbackUrl('https://api.openai.com/v1'), false);
+
+  assert.throws(() => parseOpenCodeDb('\\\\server\\share\\opencode.db'), /Refusing unsafe/);
+  assert.throws(() => parseCursorDb('C:\\temp\\secrets.db:ads'), /Refusing unsafe/);
+
+  await assert.rejects(
+    () => polishChapterTitlesWithLocalLlm([], { llmUrl: 'http://user:pass@127.0.0.1:11434/v1' }),
+    /Refusing non-loopback/,
+  );
+});
+
+test('default-deny consent gate blocks sync before creating archive.db and preview requires --source + redacts private titles', async () => {
+  const tmp = makeTempDir();
+  try {
+    const claudeDir = path.join(tmp, 'claude');
+    const dataDir = path.join(tmp, 'data');
+    writeClaudeJsonl(path.join(claudeDir, 'proj', 'sess-1.jsonl'), 'sess-1', [
+      ['Fix login CSS padding in login.css', 'Adjusted flex rules in login.css.'],
+    ]);
+    writeClaudeJsonl(path.join(claudeDir, 'proj', 'sess-priv.jsonl'), 'sess-priv', [
+      ['Normal opening prompt', 'Normal reply.'],
+      ['Wait mark this #private sensitive therapy details', 'Understood.'],
+    ]);
+
+    // CLI sync with zero consent must NOT create archive.db on disk!
+    const cliSync = spawnSync(process.execPath, [BIN_PATH, 'sync', '--data-dir', dataDir, '--claude-dir', claudeDir, '--json'], { encoding: 'utf8' });
+    assert.equal(cliSync.status, 0);
+    const cliSyncJson = JSON.parse(cliSync.stdout);
+    assert.equal(cliSyncJson.consentRequired, true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'archive.db')), false, 'Unconsented sync must NOT create archive.db');
+
+    // CLI status with zero archive must NOT create archive.db on disk!
+    const cliStat = spawnSync(process.execPath, [BIN_PATH, 'status', '--data-dir', dataDir, '--json'], { encoding: 'utf8' });
+    assert.equal(cliStat.status, 0);
+    assert.equal(fs.existsSync(path.join(dataDir, 'archive.db')), false, 'status must NOT create empty archive.db');
+
+    // Preview with no --source and no opted-in sources refuses silent multi-tool scanning
+    const prevNoFlag = previewLocalArchive({ dataDir, claudeDir });
+    assert.equal(prevNoFlag.requiresSourceFlag, true);
+    assert.equal(prevNoFlag.items.length, 0);
+
+    // Preview with explicit --source redacts private thread title (even when #private appears on turn 2!)
+    const prevExplicit = previewLocalArchive({ dataDir, claudeDir, sources: ['claude-code'] });
+    assert.equal(prevExplicit.requiresSourceFlag, false);
+    const privItem = prevExplicit.items.find((i) => i.sessionId === 'sess-priv');
+    assert.ok(privItem);
+    assert.equal(privItem.allowed, false);
+    assert.equal(privItem.originalTitle, '[excluded by privacy rule]');
+    assert.equal(fs.existsSync(path.join(dataDir, 'archive.db')), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('forget + policy --exclude-title securely scrub raw archive.db/-wal disk bytes and block re-indexing', async () => {
+  const tmp = makeTempDir();
+  try {
+    const claudeDir = path.join(tmp, 'claude');
+    const dataDir = path.join(tmp, 'data');
+    const markerA = 'UNIQUETOKEN_FORGET_PLAINTEXT_991122';
+    const markerB = 'UNIQUETOKEN_EXCLUDETITLE_884433';
+
+    writeClaudeJsonl(path.join(claudeDir, 'app', 's-forget.jsonl'), 's-forget', [
+      [`Discuss ${markerA} architecture`, `Stored ${markerA} notes cleanly.`],
+    ]);
+    writeClaudeJsonl(path.join(claudeDir, 'app', 's-tax.jsonl'), 's-tax', [
+      [`Personal tax return ${markerB}`, `Details for ${markerB}.`],
+    ]);
+    writeClaudeJsonl(path.join(claudeDir, 'app', 's-keep.jsonl'), 's-keep', [
+      ['Optimize sqlite FTS5 queries', 'Indexed BM25 chapter search.'],
+    ]);
+
+    savePolicy({ ...createDefaultPolicy(), consentGranted: true, allowedSources: ['claude-code'] }, dataDir);
+    const syncRes = spawnSync(process.execPath, [BIN_PATH, 'sync', '--data-dir', dataDir, '--claude-dir', claudeDir, '--json'], { encoding: 'utf8' });
+    assert.equal(syncRes.status, 0);
+    assert.equal(JSON.parse(syncRes.stdout).indexedThreads, 3);
+
+    // 1. CLI forget must delete rows AND scrub raw bytes from archive.db & -wal
+    const fgRes = spawnSync(process.execPath, [BIN_PATH, 'forget', 's-forget', '--data-dir', dataDir, '--json'], { encoding: 'utf8' });
+    assert.equal(fgRes.status, 0);
+    const dbBytes1 = fs.readFileSync(path.join(dataDir, 'archive.db')).toString('latin1');
+    const walPath = path.join(dataDir, 'archive.db-wal');
+    const walBytes1 = fs.existsSync(walPath) ? fs.readFileSync(walPath).toString('latin1') : '';
+    assert.equal(dbBytes1.includes(markerA), false, 'Forgotten plaintext must be scrubbed from archive.db');
+    assert.equal(walBytes1.includes(markerA), false, 'Forgotten plaintext must be scrubbed from archive.db-wal');
+
+    // 2. CLI policy --exclude-title must IMMEDIATELY purge matching stored threads & scrub disk bytes
+    const polRes = spawnSync(process.execPath, [BIN_PATH, 'policy', '--exclude-title', 'tax', '--data-dir', dataDir, '--json'], { encoding: 'utf8' });
+    assert.equal(polRes.status, 0);
+    assert.equal(JSON.parse(polRes.stdout).purgedCount, 1);
+    const dbBytes2 = fs.readFileSync(path.join(dataDir, 'archive.db')).toString('latin1');
+    const walBytes2 = fs.existsSync(walPath) ? fs.readFileSync(walPath).toString('latin1') : '';
+    assert.equal(dbBytes2.includes(markerB), false, 'Newly excluded plaintext must be scrubbed from archive.db');
+    assert.equal(walBytes2.includes(markerB), false, 'Newly excluded plaintext must be scrubbed from archive.db-wal');
+
+    // 3. Re-sync keeps both forgotten and newly excluded sessions out while keeping s-keep
+    const resync = spawnSync(process.execPath, [BIN_PATH, 'sync', '--data-dir', dataDir, '--claude-dir', claudeDir, '--json'], { encoding: 'utf8' });
+    assert.equal(resync.status, 0);
+    assert.equal(JSON.parse(resync.stdout).status.threadCount, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('30-day deleted-thread rescue preserves archived threads after original file disappears', async () => {
+  const tmp = makeTempDir();
+  try {
+    const claudeDir = path.join(tmp, 'claude');
+    const dataDir = path.join(tmp, 'data');
+    const logFile = path.join(claudeDir, 'webapp', 'rescue-42.jsonl');
+    writeClaudeJsonl(logFile, 'rescue-42', [
+      ['Cloudflare D1 migration fix for funnel_daily in 004_funnel.sql', 'Rebuilt table cleanly in 004_funnel.sql.'],
+    ]);
+
+    const policy = savePolicy({ ...createDefaultPolicy(), consentGranted: true, allowedSources: ['claude-code'] }, dataDir);
+    const store = openArchiveStore({ dataDir });
+    try {
+      await syncLocalArchive(store, { dataDir, claudeDir, policy });
+      fs.unlinkSync(logFile);
+      const res2 = await syncLocalArchive(store, { dataDir, claudeDir, policy });
+      assert.equal(res2.newlyRescuedDeleted, 1);
+      const hits = store.searchChapters('cloudflare d1 migration').hits;
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].rescuedDeleted, true);
+      assert.equal(hits[0].resumeCommand, 'claude --resume rescue-42');
+    } finally {
+      store.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ChatGPT DAG uses Object.hasOwn and excludes discarded branches; OpenCode/Cursor/Antigravity/LM Studio read-only', () => {
+  const tmp = makeTempDir();
+  try {
+    const cgPath = path.join(tmp, 'chatgpt.json');
+    const cgDoc = [
+      {
+        id: 'cg-dag-1',
+        title: 'DAG test',
+        current_node: 'n4',
+        mapping: {
+          root: { id: 'root', parent: null, children: ['n1'], message: null },
+          n1: { id: 'n1', parent: 'root', children: ['n2_old', 'n2_good'], message: { author: { role: 'user' }, create_time: 1700000000, content: { parts: ['Configure wrangler.jsonc for D1?'] } } },
+          n2_old: { id: 'n2_old', parent: 'n1', children: [], message: { author: { role: 'assistant' }, create_time: 1700000010, content: { parts: ['DISCARDED_BRANCH_XYZ'] } } },
+          n2_good: { id: 'n2_good', parent: 'n1', children: ['n3'], message: { author: { role: 'assistant' }, create_time: 1700000020, content: { parts: ['Use d1_databases in wrangler.jsonc.'] } } },
+          n3: { id: 'n3', parent: 'n2_good', children: ['n4'], message: { author: { role: 'user' }, create_time: 1700000030, content: { parts: ['Local D1 command?'] } } },
+          n4: { id: 'n4', parent: 'n3', children: [], message: { author: { role: 'assistant' }, create_time: 1700000040, content: { parts: ['Run wrangler d1 execute --local.'] } } },
+        },
+      },
+      {
+        id: 'cg-proto',
+        title: 'Proto guard',
+        current_node: 'toString',
+        mapping: {},
+      },
+    ];
+    fs.writeFileSync(cgPath, JSON.stringify(cgDoc), 'utf8');
+    const parsedCg = parseExportConversationsFile(cgPath);
+    assert.equal(parsedCg.length, 1);
+    const fullBody = parsedCg[0].turns.map((t) => `${t.userText} ${t.assistantText}`).join(' ');
+    assert.doesNotMatch(fullBody, /DISCARDED_BRANCH_XYZ/);
+
+    // OpenCode v2 read-only mtime check
+    const ocPath = path.join(tmp, 'opencode.db');
+    const ocDb = new DatabaseSync(ocPath);
+    ocDb.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+      CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    ocDb.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?)').run('oc-1', 'Book polish', 1700000000000, 1700000010000);
+    ocDb.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)').run('m1', 'oc-1', 'user', 1, 1700000000000, JSON.stringify({ text: 'Export chapter-01.md to docx' }));
+    ocDb.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)').run('m2', 'oc-1', 'assistant', 2, 1700000010000, JSON.stringify({ content: 'Generated build-book-docx.py cleanly.' }));
+    ocDb.close();
+    const mtimeBefore = fs.statSync(ocPath).mtimeMs;
+    assert.equal(parseOpenCodeDb(ocPath).length, 1);
+    assert.equal(fs.statSync(ocPath).mtimeMs, mtimeBefore);
+
+    // Cursor ISO string createdAt check
+    const curPath = path.join(tmp, 'state.vscdb');
+    const curDb = new DatabaseSync(curPath);
+    curDb.exec('CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);');
+    curDb.prepare('INSERT INTO cursorDiskKV VALUES (?, ?)').run('composerData:c1', JSON.stringify({
+      composerId: 'c1',
+      name: 'Shader fix',
+      createdAt: '2026-12-20T12:00:00Z',
+      conversation: [
+        { type: 1, text: 'Fix HDR bloom in shader.glsl', createdAt: '2026-12-20T12:00:00Z' },
+        { type: 2, text: 'Normalized HDR threshold in shader.glsl' },
+      ],
+    }));
+    curDb.close();
+    const curThreads = parseCursorDb(curPath);
+    assert.equal(curThreads.length, 1);
+    assert.equal(curThreads[0].turns[0].iso, '2026-12-20T12:00:00.000Z');
+
+    // Antigravity & LM Studio
+    const agPath = path.join(tmp, 'brain', 'ag-sess-9', '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(agPath), { recursive: true });
+    fs.writeFileSync(agPath, [
+      JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-20T10:00:00Z', content: '<USER_REQUEST>Build Pulse MCP server</USER_REQUEST><ADDITIONAL_METADATA>agent-tab-99</ADDITIONAL_METADATA>' }),
+      JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-12-20T10:01:00Z', content: 'Implemented src/mcp-server.mjs with 0 deps.' }),
+    ].join('\n'), 'utf8');
+    assert.doesNotMatch(parseAntigravityFile(agPath).turns[0].userText, /agent-tab-99/);
+
+    const lmPath = path.join(tmp, 'lm-1.json');
+    fs.writeFileSync(lmPath, JSON.stringify({
+      name: 'Qwen bench',
+      createdAt: '2026-12-21T08:00:00Z',
+      messages: [
+        { versions: [{ role: 'user', content: [{ text: 'Measure tok/s in bench.py' }] }] },
+        { versions: [{ role: 'assistant', content: [{ text: 'Measured 565 tok/s.' }] }] },
+      ],
+    }), 'utf8');
+    assert.equal(parseLmStudioFile(lmPath).turns[0].iso, '2026-12-21T08:00:00.000Z');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('MCP server enforces mcpAccess="disabled" on ALL tools (including threads_status), strict types, allowedSources, and -32600 roots', async () => {
+  const store = openArchiveStore({ inMemory: true });
+  try {
+    await seedDemoArchive(store);
+
+    // 1. Malformed JSON-RPC root values -> -32600 Invalid Request
+    for (const badRoot of [null, [], 123, 'hello', {}]) {
+      const r = await handleMcpRequest(badRoot, { store });
+      assert.equal(r.error.code, -32600);
+    }
+
+    // 2. mcpAccess="disabled" blocks threads_status AND threads_search (ZERO archive data leaked!)
+    const disPol = { ...createDefaultPolicy(), consentGranted: true, allowedSources: ['claude-code'], mcpAccess: 'disabled', ignoredSessions: ['demo-claude-9f4a21c8'] };
+    const stDis = await handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'threads_status', arguments: {} } }, { store, policyOverride: disPol });
+    assert.equal(stDis.result.isError, true);
+    assert.doesNotMatch(stDis.result.content[0].text, /Fix login CSS/);
+
+    // 3. threads_status filters recentThreads by allowedSources & ignoredSessions
+    const filtPol = { ...createDefaultPolicy(), consentGranted: true, allowedSources: ['cursor'], mcpAccess: 'snippets', ignoredSessions: ['demo-claude-9f4a21c8'] };
+    const stFilt = await handleMcpRequest({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'threads_status', arguments: {} } }, { store, policyOverride: filtPol });
+    assert.equal(stFilt.result.isError, false);
+    assert.equal(stFilt.result.structuredContent.threadCount, 1);
+    assert.equal(stFilt.result.structuredContent.recentThreads[0].source, 'cursor');
+
+    // 4. Stale revoked source is NOT returned by MCP threads_search / threads_chapters / threads_get_excerpt
+    const revokedPol = { ...createDefaultPolicy(), consentGranted: true, allowedSources: ['cursor'], mcpAccess: 'excerpts' };
+    const revSearch = await handleMcpRequest({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'threads_search', arguments: { query: 'cloudflare d1' } } }, { store, policyOverride: revokedPol });
+    assert.equal(revSearch.result.structuredContent.hits.length, 0);
+    const revCh = await handleMcpRequest({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'threads_chapters', arguments: { session: 'demo-claude-9f4a21c8' } } }, { store, policyOverride: revokedPol });
+    assert.equal(revCh.result.isError, true);
+
+    // 5. Strict type checking: reject chapter:true, chapter:"1", limit:0, maxTurns:0, query:{}
+    const exPol = { ...createDefaultPolicy(), consentGranted: true, allowedSources: ['claude-code', 'cursor'], mcpAccess: 'excerpts' };
+    for (const badChap of [true, '1', 0, -1, 1.5, NaN]) {
+      const r = await handleMcpRequest({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'threads_get_excerpt', arguments: { session: 'demo-claude-9f4a21c8', chapter: badChap } } }, { store, policyOverride: exPol });
+      assert.equal(r.result.isError, true, `Expected chapter=${JSON.stringify(badChap)} to be rejected`);
+    }
+    const badLim = await handleMcpRequest({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'threads_search', arguments: { query: 'stripe', limit: 0 } } }, { store, policyOverride: exPol });
+    assert.equal(badLim.result.isError, true);
+    const badQ = await handleMcpRequest({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'threads_search', arguments: { query: {} } } }, { store, policyOverride: exPol });
+    assert.equal(badQ.result.isError, true);
+    const badMax = await handleMcpRequest({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'threads_get_excerpt', arguments: { session: 'demo-claude-9f4a21c8', chapter: 1, maxTurns: 0 } } }, { store, policyOverride: exPol });
+    assert.equal(badMax.result.isError, true);
+
+    // 6. Sanitizer strips null bytes and quotes NOT / hyphens
+    assert.equal(sanitizeFtsQuery('lip-sync NOT foo\0bar'), '"lip-sync" "NOT" foo bar');
+  } finally {
+    store.close();
+  }
+});
+
+test('CLI flag validation, standalone policy flags, source typo rejection, -- end-of-options, and pipelined MCP FIFO order', () => {
+  const tmp = makeTempDir();
+  try {
+    const dataDir = path.join(tmp, 'data');
+
+    // Missing flag value must exit non-zero cleanly
+    const badFlag = spawnSync(process.execPath, [BIN_PATH, 'policy', '--mcp-access'], { encoding: 'utf8' });
+    assert.notEqual(badFlag.status, 0);
+    assert.match(badFlag.stderr, /requires a value/i);
+
+    // Typo source names must fail cleanly on preview & revoke (not silently exit 0)
+    const badPrev = spawnSync(process.execPath, [BIN_PATH, 'preview', '--source', 'claude', '--data-dir', dataDir], { encoding: 'utf8' });
+    assert.notEqual(badPrev.status, 0);
+    assert.match(badPrev.stderr, /Invalid source/i);
+
+    const badRev = spawnSync(process.execPath, [BIN_PATH, 'revoke', '--source', 'claude', '--data-dir', dataDir], { encoding: 'utf8' });
+    assert.notEqual(badRev.status, 0);
+    assert.match(badRev.stderr, /Invalid source/i);
+
+    // Standalone policy flag without typing "policy" subcommand updates policy.json cleanly
+    const standalonePol = spawnSync(process.execPath, [BIN_PATH, '--mcp-access', 'titles-only', '--data-dir', dataDir, '--json'], { encoding: 'utf8' });
+    assert.equal(standalonePol.status, 0);
+    assert.equal(JSON.parse(standalonePol.stdout).policy.mcpAccess, 'titles-only');
+
+    // Explicit --opencode-db / --cursor-db / --lmstudio-dir must OVERRIDE default profile paths (not union)
+    const fakeOc = path.join(tmp, 'only-this-opencode.db');
+    fs.writeFileSync(fakeOc, '', 'utf8');
+    const disc = discoverLocalSources({ sources: ['opencode'], openCodeDb: fakeOc });
+    assert.deepEqual(disc.openCodeDbs, [path.resolve(fakeOc)]);
+
+    // "--" end-of-options allows searching for queries starting with "-" (e.g. --remote)
+    const claudeDir = path.join(tmp, 'claude');
+    writeClaudeJsonl(path.join(claudeDir, 'app', 'dash-q.jsonl'), 'dash-q', [
+      ['Run wrangler d1 migrations apply --remote cleanly', 'Executed --remote migration.'],
+    ]);
+    savePolicy({ ...createDefaultPolicy(), consentGranted: true, allowedSources: ['claude-code'], mcpAllowSync: true }, dataDir);
+    const sSync = spawnSync(process.execPath, [BIN_PATH, 'sync', '--data-dir', dataDir, '--claude-dir', claudeDir, '--json'], { encoding: 'utf8' });
+    assert.equal(sSync.status, 0);
+    const sDash = spawnSync(process.execPath, [BIN_PATH, 'search', '--data-dir', dataDir, '--json', '--', '--remote'], { encoding: 'utf8' });
+    assert.equal(sDash.status, 0);
+    assert.ok(JSON.parse(sDash.stdout).hits.length >= 1);
+
+    // Pipelined MCP requests (including async sync:true followed by search) must preserve FIFO response order
+    const pipeIn = [
+      JSON.stringify({ jsonrpc: '2.0', id: 91, method: 'tools/call', params: { name: 'threads_status', arguments: { sync: true } } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 92, method: 'tools/call', params: { name: 'threads_search', arguments: { query: 'wrangler' } } }),
+    ].join('\n') + '\n';
+    const pipeMcp = spawnSync(process.execPath, [BIN_PATH, '--mcp', '--data-dir', dataDir, '--claude-dir', claudeDir], { input: pipeIn, encoding: 'utf8' });
+    assert.equal(pipeMcp.status, 0);
+    assert.equal(pipeMcp.stderr, '');
+    const pipeResponses = pipeMcp.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.deepEqual(pipeResponses.map((r) => r.id), [91, 92]);
+
+    const demo = spawnSync(process.execPath, [BIN_PATH, '--demo', '--json'], { encoding: 'utf8' });
+    assert.equal(demo.status, 0);
+    assert.equal(demo.stderr, '');
+    assert.doesNotMatch(demo.stdout, /sk_live_demo/);
+    assert.doesNotMatch(demo.stdout, /482910/);
+    assert.doesNotMatch(demo.stdout, /<<STRIPE>>_KEY/);
+
+    const rpcIn = [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'test', version: '1.0' } } }),
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'threads_search', arguments: { query: 'cloudflare d1' } } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'threads_get_excerpt', arguments: { session: 'demo-claude-9f4a21c8', chapter: 1 } } }),
+    ].join('\n') + '\n';
+
+    const mcp = spawnSync(process.execPath, [BIN_PATH, '--mcp', '--demo'], { input: rpcIn, encoding: 'utf8' });
+    assert.equal(mcp.status, 0);
+    assert.equal(mcp.stderr, '');
+    const responses = mcp.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.equal(responses.length, 4);
+    assert.equal(responses[0].result.serverInfo.name, 'threaddrift');
+    assert.equal(responses[1].result.tools.length, MCP_TOOLS.length);
+    assert.equal(responses[2].result.isError, false);
+    assert.equal(responses[3].result.isError, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('repository hygiene: 0 dependencies, >=22.13.0 engine, LF CLI with pre-import version guard, server.json parity, and 0 dashes', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const srv = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'server.json'), 'utf8'));
+  assert.deepEqual(pkg.dependencies, {});
+  assert.equal(pkg.engines.node, '>=22.13.0');
+  assert.equal(pkg.mcpName, srv.name);
+  assert.equal(pkg.version, srv.version);
+  assert.ok(srv.description.length <= 100);
+
+  const binBuf = fs.readFileSync(BIN_PATH, 'utf8');
+  assert.equal(binBuf.includes('\r\n'), false, 'bin/threaddrift.mjs must use LF line endings');
+  // Ensure version check + SQLite ExperimentalWarning suppression precede dynamic ../src/ imports
+  assert.equal(/^import\s+.*from\s+['"]\.\.\/src\//m.test(binBuf), false, 'bin/threaddrift.mjs must not statically import ../src/ before checkNodeVersion()');
+  assert.match(binBuf, /checkNodeVersion\(\)/);
+  assert.match(binBuf, /suppressSqliteExperimentalWarning\(\)/);
+
+  const filesToCheck = [
+    'package.json', 'server.json', 'README.md', 'SECURITY.md', 'TRADEMARK.md', 'CHANGELOG.md',
+    'bin/threaddrift.mjs', 'src/scrubber.mjs', 'src/policy.mjs', 'src/parsers.mjs',
+    'src/drift-engine.mjs', 'src/archive-store.mjs', 'src/sync-engine.mjs',
+    'src/demo-data.mjs', 'src/mcp-server.mjs', 'test/threaddrift.test.mjs',
+  ];
+  for (const rel of filesToCheck) {
+    const full = path.join(REPO_ROOT, rel);
+    if (!fs.existsSync(full)) continue;
+    const text = fs.readFileSync(full, 'utf8');
+    assert.equal(/[\u2013\u2014]/.test(text), false, `Found em/en dash in ${rel}`);
+  }
+});

@@ -1,0 +1,55 @@
+{
+  "name": "threaddrift",
+  "version": "1.0.0",
+  "mcpName": "io.github.BooByteStudio/threaddrift",
+  "description": "Zero-dependency local AI thread archiver, topic-drift auto-chaptering, and OTP-safe MCP recall.",
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {},
+  "author": "BOOBYTE LLC <support@boobyte.com>",
+  "homepage": "https://boobyte.com/mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BooByteStudio/ThreadDrift.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BooByteStudio/ThreadDrift/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "claude-code",
+    "cursor",
+    "opencode",
+    "lm-studio",
+    "sqlite",
+    "fts5",
+    "local-first",
+    "zero-dependencies",
+    "chat-archive",
+    "topic-drift",
+    "developer-tools"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "threaddrift": "bin/threaddrift.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "server.json",
+    "LICENSE",
+    "TRADEMARK.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "README.md"
+  ],
+  "scripts": {
+    "start": "node ./bin/threaddrift.mjs",
+    "demo": "node ./bin/threaddrift.mjs --demo",
+    "mcp": "node ./bin/threaddrift.mjs --mcp",
+    "test": "node --test ./test/threaddrift.test.mjs"
+  }
+}
