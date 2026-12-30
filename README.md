@@ -7,6 +7,8 @@
 
 **Zero-dependency local AI thread archiver, topic-drift auto-chaptering engine, and privacy-first OTP-safe MCP server.**
 
+![BooByte ThreadDrift Live Demo](docs/demo.gif)
+
 You start a Claude Code or Cursor thread titled `"Fix login CSS"`. Forty turns later you drifted into a Cloudflare D1 migration and Stripe HMAC verification. Two weeks later you cannot find any of it, or Claude Code's 30-day auto-purge silently deleted the transcript.
 
 ThreadDrift solves this with **zero dashboard to maintain**, **zero cloud uploads**, **zero external npm dependencies** (`dependencies: {}`, powered by Node.js 22.13+ built-in `node:sqlite` FTS5), and **strict default-deny privacy guardrails**:
