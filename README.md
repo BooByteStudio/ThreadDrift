@@ -3,7 +3,16 @@
 [![CI](https://github.com/BooByteStudio/ThreadDrift/actions/workflows/ci.yml/badge.svg)](https://github.com/BooByteStudio/ThreadDrift/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FF4F17.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-22E58A.svg)](./package.json)
+[![MCP Security Grade A+](https://boobyte.com/badge/mcp-audit/BooByteStudio/ThreadDrift.svg)](https://boobyte.com/mcp-audit?repo=BooByteStudio%2FThreadDrift)
 [![BooByte ThreadDrift MCP server - quality and maintenance score on Glama](https://glama.ai/mcp/servers/BooByteStudio/ThreadDrift/badges/score.svg)](https://glama.ai/mcp/servers/BooByteStudio/ThreadDrift)
+
+<a href="https://boobyte.com/card">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://boobyte.com/card/BooByteStudio/ThreadDrift.svg?theme=signal-oled&npm=threaddrift">
+    <source media="(prefers-color-scheme: light)" srcset="https://boobyte.com/card/BooByteStudio/ThreadDrift.svg?theme=daylight-paper&npm=threaddrift">
+    <img alt="BooByte ThreadDrift Live Telemetry Card" src="https://boobyte.com/card/BooByteStudio/ThreadDrift.svg?theme=signal-oled&npm=threaddrift">
+  </picture>
+</a>
 
 **Zero-dependency local AI thread archiver, topic-drift auto-chaptering engine, and privacy-first OTP-safe MCP server.**
 

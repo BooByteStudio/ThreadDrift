@@ -313,10 +313,11 @@ export async function handleMcpRequest(req, { store = null, ensureStore = null, 
           }
         }
         const limit = requireStrictInt(args.limit, 'limit', { min: 1, max: 50, defaultVal: 8 });
+        const cleanQuery = scrubText(query, { redactEmails: true }).text;
         const activeStore = getStoreReadOnly();
         const rawRes = activeStore
-          ? activeStore.searchChapters(query, { source, limit, threadFilter: rowFilter })
-          : { query, ftsQuery: '', latencyMs: 0, hits: [] };
+          ? activeStore.searchChapters(cleanQuery, { source, limit, threadFilter: rowFilter })
+          : { query: cleanQuery, ftsQuery: '', latencyMs: 0, hits: [] };
 
         const filteredHits = rawRes.hits.map((h) => (policy.mcpAccess === 'titles-only'
           ? {
