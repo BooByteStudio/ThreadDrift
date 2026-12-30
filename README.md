@@ -129,4 +129,11 @@ npx -y threaddrift sync --llm-url http://127.0.0.1:11434/v1 --llm-model qwen3
 - Project filters (`--exclude-project` / `--include-project`) match against workspace cwd on Claude Code and against `sourcePath` on tools that do not store per-thread cwd metadata (Cursor, OpenCode, Antigravity, LM Studio).
 - Regex secret scrubbing is defense-in-depth, not a formal proof against arbitrary novel secret formats or indirect prompt injection. Keep `mcpAccess` on `titles-only` or `snippets` if you connect untrusted agents.
 
-Built by **BOOBYTE LLC** (`boobyte.com/mcp`) - MIT Licensed.
+## Support & Optional Pro Roadmap
+
+The `threaddrift` CLI and 4-tool read-only MCP server are **MIT-licensed and free forever** (zero telemetry, zero feature-gating).
+
+- If ThreadDrift rescued a deleted thread or saved your afternoon, you can support solo development here: [boobyte.com/donate](https://boobyte.com/donate)
+- **Optional Local Pro Companion (Interest Check, Zero Subscription):** We are validating demand for a one-time native desktop companion (`$19` early-adopter / `$29` standard, zero monthly fee) adding an instant `Alt+Space` Spotlight HUD, silent background 30-day watcher, SQLCipher/DPAPI at-rest encryption, local semantic vector search, and 1-click Obsidian Markdown export. Open a GitHub Discussion/Issue or email `support@boobyte.com` if you want early access.
+
+Built by **BOOBYTE LLC** ([boobyte.com/mcp](https://boobyte.com/mcp)) - MIT Licensed.
