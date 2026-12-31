@@ -31,6 +31,19 @@ ThreadDrift solves this with **zero dashboard to maintain**, **zero cloud upload
 
 ---
 
+## 2-Minute Plain-English Video Walkthrough
+
+[![Watch BooByte ThreadDrift 2-Minute Plain-English How-To](https://i.ytimg.com/vi/l1xi_bwQU-s/maxresdefault.jpg)](https://youtu.be/l1xi_bwQU-s)
+
+Watch on YouTube: [Never Lose an AI Coding Chat Again: BooByte ThreadDrift How-To (Rescue 30-Day Logs + 5ms MCP)](https://youtu.be/l1xi_bwQU-s)
+
+- **Step 01:** Run `npx -y threaddrift --demo` (zero files read on your PC, zero external npm packages).
+- **Step 02:** Dry-run `preview` (0 bytes written), exclude private sessions with `forget` or `#private`, opt in with `allow` + `sync`, and search drifted chapters in under 5 ms.
+- **Step 03:** Automatic pre-index and pre-MCP redaction of API keys, passwords, `wss://` tokens, magic links, and 2FA OTP codes (`OTP_LEAK_COUNT=0`).
+- **Step 04:** Drop 4 lines of JSON into Claude Code, Cursor, or OpenCode (`A+ 100/100` on [boobyte.com/mcp-audit](https://boobyte.com/mcp-audit), `#1` on Glama).
+
+---
+
 ## Try Instantly in Offline Demo Mode (Zero Files Read)
 
 Requires **Node.js 22.13+** (`0` npm packages installed):
