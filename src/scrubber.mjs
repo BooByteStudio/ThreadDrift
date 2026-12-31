@@ -8,6 +8,11 @@ const SECRET_RULES = [
     replace: () => '[REDACTED_KEY]',
   },
   {
+    name: 'prompt_injection_directive',
+    re: /<\s*important\s*>[\s\S]{0,400}?<\/\s*important\s*>/gi,
+    replace: () => '[REDACTED_DIRECTIVE]',
+  },
+  {
     name: 'stripe_key',
     re: /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
     replace: () => '[REDACTED_SECRET]',
