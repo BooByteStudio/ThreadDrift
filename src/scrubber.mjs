@@ -83,6 +83,11 @@ const SECRET_RULES = [
     replace: () => '[REDACTED_LINK]',
   },
   {
+    name: 'tracking_redirect_link',
+    re: /https?:\/\/(?:[^\s"'<>)/]*\.(?:sendgrid\.net|awstrack\.me|pstmrk\.it|mandrillapp\.com|list-manage\.com|sparkpostmail\.com)|(?:email\.mg|mail\.mg|click|links|trk|track|url\d*)\.[a-z0-9.-]+\.[a-z]{2,})\/[^\s"'<>)]+/gi,
+    replace: () => '[REDACTED_LINK]',
+  },
+  {
     name: 'url_userinfo',
     re: /\b((?:https?|wss?|postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|amqps?|ftp|ssh):\/\/)([^\s/@"'<>]*:[^\s/@"'<>]+)(@)/gi,
     replace: (_m, scheme, _creds, at) => `${scheme}[REDACTED_CREDENTIALS]${at}`,
@@ -99,22 +104,22 @@ const SECRET_RULES = [
   },
   {
     name: 'google_g_otp',
-    re: /\bG-\d{6}\b/gi,
+    re: /\bG[-\s]\d{6}\b/gi,
     replace: () => '[REDACTED_OTP]',
   },
   {
     name: 'otp_label_direct',
-    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code|number)?\s*[:=\-]?\s*)(?:G-)?(?:\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
+    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code|number)?\s*[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
   },
   {
     name: 'otp_code',
-    re: /(\b(?:verification|security|login|sign[- ]?in|one[- ]?time|2fa|mfa|passcode|otp|auth(?:entication)?|confirm(?:ation)?)\s+(?:code|pin|number|token)\b[^\d\n]{0,28})(?:G-)?(?:\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
+    re: /(\b(?:verification|security|login|sign[- ]?in|one[- ]?time|2fa|mfa|passcode|otp|auth(?:entication)?|confirm(?:ation)?)\s+(?:code|pin|number|token)\b[^\d\n]{0,28})(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
   },
   {
     name: 'short_code_phrase',
-    re: /(\byour\s+(?:[\w-]+\s+)?code(?:\s+is)?\s*(?:[:=\-]\s*|\s+))(?:G-)?(?:\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
+    re: /(\byour\s+(?:[\w-]+\s+)?code(?:\s+is)?\s*(?:[:=\-]\s*|\s+))(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
   },
 ];
