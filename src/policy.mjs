@@ -169,12 +169,16 @@ export function evaluateThreadPermission(thread, policy, { bypassSourceConsent =
   }
 
   // Scan ALL turns (or stored fullText if passed from archive DB) for built-in privacy opt-out markers
+  // and custom excludeTitlePatterns so preview, sync, and purgeExcludedByPolicy stay consistent.
   if (Array.isArray(thread.turns) && thread.turns.length > 0) {
     for (const t of thread.turns) {
-      const uLow = String(t.userText || '').toLowerCase();
-      for (const marker of DEFAULT_EXCLUDE_MARKERS) {
-        if (uLow.includes(marker)) {
-          return { allowed: false, reason: `excluded_marker:${marker}` };
+      const turnLow = `${t.userText || ''}\n${t.assistantText || ''}`.toLowerCase();
+      for (const pat of pol.excludeTitlePatterns) {
+        if (pat && turnLow.includes(pat)) {
+          return {
+            allowed: false,
+            reason: DEFAULT_EXCLUDE_MARKERS.includes(pat) ? `excluded_marker:${pat}` : `excluded_pattern:${pat}`,
+          };
         }
       }
     }

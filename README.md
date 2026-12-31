@@ -16,7 +16,7 @@
 
 **Zero-dependency local AI thread archiver, topic-drift auto-chaptering engine, and privacy-first OTP-safe MCP server.**
 
-![BooByte ThreadDrift Live Demo](docs/demo.gif)
+![BooByte ThreadDrift Live Demo](https://raw.githubusercontent.com/BooByteStudio/ThreadDrift/main/docs/demo.gif)
 
 You start a Claude Code or Cursor thread titled `"Fix login CSS"`. Forty turns later you drifted into a Cloudflare D1 migration and Stripe HMAC verification. Two weeks later you cannot find any of it, or Claude Code's 30-day auto-purge silently deleted the transcript.
 
@@ -86,7 +86,7 @@ Revoke a source anytime (immediately purges that source's archived threads from 
 npx -y threaddrift revoke --source claude-code
 ```
 
-Any thread whose title or opening prompt contains `#private`, `#nodrift`, `[private]`, or `[nodrift]` is automatically skipped at parse time.
+Any thread containing `#private`, `#nodrift`, `[private]`, or `[nodrift]` in any turn is automatically skipped at parse time.
 
 ---
 

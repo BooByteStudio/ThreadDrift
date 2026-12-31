@@ -63,6 +63,11 @@ const SECRET_RULES = [
     replace: () => '[REDACTED_SECRET]',
   },
   {
+    name: 'meta_access_token',
+    re: /\bEAA[A-Za-z0-9]{20,}\b/g,
+    replace: () => '[REDACTED_SECRET]',
+  },
+  {
     name: 'oauth_bearer_or_basic',
     re: /\b(?:ya29\.[0-9A-Za-z\-_]{20,}|(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]{8,}=*)/gi,
     replace: () => '[REDACTED_AUTH]',

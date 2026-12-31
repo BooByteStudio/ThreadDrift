@@ -63,6 +63,7 @@ test('scrubber passes all 36+ adversarial secret, token, URL-userinfo, and OTP p
     [j('AKIA', 'IOSFODNN7EXAMPLE'), `AWS ${j('AKIA', 'IOSFODNN7EXAMPLE')}`],
     [j('xoxb-', '123456789012-123456789012-abcdef123456'), `Slack ${j('xoxb-', '123456789012-123456789012-abcdef123456')}`],
     [j('npm_', '1234567890abcdefghijklmnop'), `NPM ${j('npm_', '1234567890abcdefghijklmnop')}`],
+    [j('EAA', 'B1234567890abcdefghijklmno12345'), `Meta ${j('EAA', 'B1234567890abcdefghijklmno12345')}`],
     ['eyJhbGciOiJIUzI1NiJ9', 'bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature12345'],
     ['eyJzdWIiOiJ1c2VyMTIzIn0', 'bare jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.sig99887766'],
     ['dXNlcjpwYXNzMTIzNA==', 'Authorization: Basic dXNlcjpwYXNzMTIzNA=='],
@@ -174,6 +175,19 @@ test('default-deny consent gate blocks sync before creating archive.db and previ
     assert.ok(privItem);
     assert.equal(privItem.allowed, false);
     assert.equal(privItem.originalTitle, '[excluded by privacy rule]');
+    assert.equal(fs.existsSync(path.join(dataDir, 'archive.db')), false);
+
+    // Custom --exclude-title on later turn is caught identically by preview (prevents index-then-purge thrashing)
+    writeClaudeJsonl(path.join(claudeDir, 'proj', 'sess-later-excl.jsonl'), 'sess-later-excl', [
+      ['General backend refactor', 'Started refactor.'],
+      ['Now update my confidential_payroll spreadsheet', 'Updated payroll notes.'],
+    ]);
+    savePolicy({ ...createDefaultPolicy(), excludeTitlePatterns: ['confidential_payroll'] }, dataDir);
+    const prevLater = previewLocalArchive({ dataDir, claudeDir, sources: ['claude-code'] });
+    const laterItem = prevLater.items.find((i) => i.sessionId === 'sess-later-excl');
+    assert.ok(laterItem);
+    assert.equal(laterItem.allowed, false);
+    assert.equal(laterItem.originalTitle, '[excluded by privacy rule]');
     assert.equal(fs.existsSync(path.join(dataDir, 'archive.db')), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -394,6 +408,61 @@ test('MCP server enforces mcpAccess="disabled" on ALL tools (including threads_s
 
     // 6. Sanitizer strips null bytes and quotes NOT / hyphens
     assert.equal(sanitizeFtsQuery('lip-sync NOT foo\0bar'), '"lip-sync" "NOT" foo bar');
+
+    // 7. MCP threads_search actually returns hits (regression guard against scrubText().text === undefined)
+    // AND scrubs secret queries before echoing query/ftsQuery back
+    const realSearch = await handleMcpRequest({ jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'threads_search', arguments: { query: 'cloudflare d1' } } }, { store, policyOverride: exPol });
+    assert.equal(realSearch.result.isError, false);
+    assert.ok(realSearch.result.structuredContent.hits.length >= 1, 'MCP threads_search must return hits for matching demo query');
+    assert.equal(realSearch.result.structuredContent.query, 'cloudflare d1');
+
+    const fakeKey = ['sk', 'live', '99998888777766665555'].join('_');
+    const secSearch = await handleMcpRequest({ jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'threads_search', arguments: { query: fakeKey } } }, { store, policyOverride: exPol });
+    assert.equal(secSearch.result.isError, false);
+    assert.doesNotMatch(secSearch.result.content[0].text, new RegExp(fakeKey));
+
+    // 8. FTS5 bm25() weights align with 8-column schema (chapter_title outranks original_title and source)
+    const rankStore = openArchiveStore({ inMemory: true });
+    try {
+      rankStore.saveThread(
+        { source: 'cursor', sessionId: 'r-orig', originalTitle: 'zebra_needle', sourcePath: '(demo://1)', sourceHash: 'h1', turns: [{ index: 1, iso: '', userText: 'unrelated', assistantText: 'unrelated', paths: [] }] },
+        [{ chapterNum: 1, startTurn: 1, endTurn: 1, turnCount: 1, startIso: '', endIso: '', title: 'general chat', keywords: [], topPaths: [], startPrompt: 'unrelated', body: 'unrelated', turns: [] }],
+      );
+      rankStore.saveThread(
+        { source: 'cursor', sessionId: 'r-chap', originalTitle: 'unrelated', sourcePath: '(demo://2)', sourceHash: 'h2', turns: [{ index: 1, iso: '', userText: 'unrelated', assistantText: 'unrelated', paths: [] }] },
+        [{ chapterNum: 1, startTurn: 1, endTurn: 1, turnCount: 1, startIso: '', endIso: '', title: 'zebra_needle', keywords: [], topPaths: [], startPrompt: 'unrelated', body: 'unrelated', turns: [] }],
+      );
+      const ranked = rankStore.searchChapters('zebra_needle').hits;
+      assert.equal(ranked.length, 2);
+      assert.equal(ranked[0].sessionId, 'r-chap', 'chapter_title match must outrank original_title match');
+    } finally {
+      rankStore.close();
+    }
+
+    // 9. threads_status({ sync: true }) with mcpAllowSync=true but zero consented sources does NOT create archive.db
+    const noConsentDir = makeTempDir();
+    let openedNoConsent = null;
+    try {
+      const noConsentPol = { ...createDefaultPolicy(), consentGranted: false, allowedSources: [], mcpAllowSync: true };
+      const stSync = await handleMcpRequest(
+        { jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'threads_status', arguments: { sync: true } } },
+        {
+          ensureStore: ({ createIfMissing = false } = {}) => {
+            if (!createIfMissing && !fs.existsSync(path.join(noConsentDir, 'archive.db'))) return null;
+            openedNoConsent = openArchiveStore({ dataDir: noConsentDir });
+            return openedNoConsent;
+          },
+          dataDir: noConsentDir,
+          policyOverride: noConsentPol,
+        },
+      );
+      assert.equal(stSync.result.isError, false);
+      assert.match(stSync.result.structuredContent.syncDenied || '', /Zero sources opted in/i);
+      assert.equal(fs.existsSync(path.join(noConsentDir, 'archive.db')), false, 'Unconsented MCP sync must not create archive.db');
+    } finally {
+      if (openedNoConsent) openedNoConsent.close();
+      fs.rmSync(noConsentDir, { recursive: true, force: true });
+    }
   } finally {
     store.close();
   }
@@ -475,6 +544,7 @@ test('CLI flag validation, standalone policy flags, source typo rejection, -- en
     assert.equal(responses[0].result.serverInfo.name, 'threaddrift');
     assert.equal(responses[1].result.tools.length, MCP_TOOLS.length);
     assert.equal(responses[2].result.isError, false);
+    assert.ok(responses[2].result.structuredContent.hits.length >= 1, 'MCP --demo threads_search must return hits');
     assert.equal(responses[3].result.isError, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

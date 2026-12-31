@@ -392,7 +392,7 @@ export function openArchiveStore({ dataDir = null, inMemory = false } = {}) {
         JOIN threads t ON t.thread_key = f.thread_key
         JOIN chapters c ON c.thread_key = f.thread_key AND c.chapter_num = CAST(f.chapter_num AS INTEGER)
         WHERE chapters_fts MATCH ? AND t.source = ?
-        ORDER BY bm25(chapters_fts, 0.2, 0.5, 3.0, 2.0, 1.8, 1.0)
+        ORDER BY bm25(chapters_fts, 0.0, 0.0, 0.2, 0.5, 3.0, 2.0, 1.8, 1.0)
         LIMIT ?
       `
       : `
@@ -404,7 +404,7 @@ export function openArchiveStore({ dataDir = null, inMemory = false } = {}) {
         JOIN threads t ON t.thread_key = f.thread_key
         JOIN chapters c ON c.thread_key = f.thread_key AND c.chapter_num = CAST(f.chapter_num AS INTEGER)
         WHERE chapters_fts MATCH ?
-        ORDER BY bm25(chapters_fts, 0.2, 0.5, 3.0, 2.0, 1.8, 1.0)
+        ORDER BY bm25(chapters_fts, 0.0, 0.0, 0.2, 0.5, 3.0, 2.0, 1.8, 1.0)
         LIMIT ?
       `;
 

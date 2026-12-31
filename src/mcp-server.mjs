@@ -259,6 +259,8 @@ export async function handleMcpRequest(req, { store = null, ensureStore = null, 
         if (args.sync === true && !demoMode) {
           if (!policy.mcpAllowSync) {
             syncDeniedReason = 'MCP disk sync is disabled by policy.json (mcpAllowSync=false). Run "threaddrift sync" locally or explicitly enable via "threaddrift policy --allow-mcp-sync".';
+          } else if (!syncOptions.importPath && (!policy.consentGranted || policy.allowedSources.length === 0)) {
+            syncDeniedReason = 'Zero sources opted in yet (default-deny). Run "threaddrift allow --source <name>" locally before syncing over MCP.';
           } else {
             const activeStore = getStoreWritable();
             syncResult = await syncLocalArchive(activeStore, { ...syncOptions, dataDir, policy });
@@ -313,7 +315,7 @@ export async function handleMcpRequest(req, { store = null, ensureStore = null, 
           }
         }
         const limit = requireStrictInt(args.limit, 'limit', { min: 1, max: 50, defaultVal: 8 });
-        const cleanQuery = scrubText(query, { redactEmails: true }).text;
+        const cleanQuery = scrubText(query, { redactEmails: true });
         const activeStore = getStoreReadOnly();
         const rawRes = activeStore
           ? activeStore.searchChapters(cleanQuery, { source, limit, threadFilter: rowFilter })
