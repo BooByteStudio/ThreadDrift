@@ -78,8 +78,13 @@ const SECRET_RULES = [
     replace: () => '[REDACTED_JWT]',
   },
   {
+    name: 'verify_link',
+    re: /(?:https?|wss?|rediss?|amqps?):\/\/[^\s"'<>)]+(?:verify|confirm|magic[-_]?link|reset[-_]?password|auth[-_]?code|one[-_]?time|signin[-_]?token|[?&#][A-Za-z0-9_.-]*(?:token|code|sig|signature|key|secret|password|passwd|session)=[A-Za-z0-9\-._~+/=%]{6,})[^\s"'<>)]*/gi,
+    replace: () => '[REDACTED_LINK]',
+  },
+  {
     name: 'url_userinfo',
-    re: /\b((?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?|amqp|ftp|ssh):\/\/)([^\s/@"'<>]+:[^\s/@"'<>]+)(@)/gi,
+    re: /\b((?:https?|wss?|postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|amqps?|ftp|ssh):\/\/)([^\s/@"'<>]*:[^\s/@"'<>]+)(@)/gi,
     replace: (_m, scheme, _creds, at) => `${scheme}[REDACTED_CREDENTIALS]${at}`,
   },
   {
@@ -91,11 +96,6 @@ const SECRET_RULES = [
     name: 'generic_password',
     re: /((?:^|[\s"'`(,;])(?:[A-Z0-9_]*?(?:PASSWORD|PASSWD|DB_PASS|SECRET))\s*[=:]\s*["']?)([^\s"'`),;]{5,})(["']?)/gi,
     replace: (_m, prefix, _val, suffix) => `${prefix}[REDACTED_SECRET]${suffix}`,
-  },
-  {
-    name: 'verify_link',
-    re: /https?:\/\/[^\s"'<>)]+(?:verify|confirm|magic[-_]?link|reset[-_]?password|auth[-_]?code|one[-_]?time|signin[-_]?token|[?&#][A-Za-z0-9_.-]*(?:token|code|sig|signature|key|secret|password|passwd|session)=[A-Za-z0-9\-._~+/=%]{6,})[^\s"'<>)]*/gi,
-    replace: () => '[REDACTED_LINK]',
   },
   {
     name: 'google_g_otp',

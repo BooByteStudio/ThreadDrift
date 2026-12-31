@@ -73,6 +73,16 @@ test('scrubber passes all 36+ adversarial secret, token, URL-userinfo, and OTP p
     ['hunter2!', 'PASSWORD=hunter2!'],
     ['supersecretpw', 'https://admin:supersecretpw@db.internal.example/app'],
     ['pgpass9988', 'postgres://dbuser:pgpass9988@127.0.0.1:5432/prod'],
+    ['ComboPass99', 'wss://u1:ComboPass99@host.test/ws?access_token=ComboTok12345#refresh_token=ComboFrag67890'],
+    ['ComboTok12345', 'wss://u1:ComboPass99@host.test/ws?access_token=ComboTok12345#refresh_token=ComboFrag67890'],
+    ['ComboFrag67890', 'wss://u1:ComboPass99@host.test/ws?access_token=ComboTok12345#refresh_token=ComboFrag67890'],
+    ['RedisPass99', 'rediss://default:RedisPass99@cache.internal:6380/0'],
+    ['RedisOnlyPass99', 'rediss://:RedisOnlyPass99@cache.internal:6380/0'],
+    ['AmqpPass99', 'amqps://mq:AmqpPass99@broker.internal:5671/vhost'],
+    ['WsPass99', 'ws://user:WsPass99@127.0.0.1:8080/live'],
+    ['HttpsComboPass99', 'https://u1:HttpsComboPass99@host.test/cb?access_token=HttpsTok12345#refresh_token=HttpsFrag67890'],
+    ['HttpsTok12345', 'https://u1:HttpsComboPass99@host.test/cb?access_token=HttpsTok12345#refresh_token=HttpsFrag67890'],
+    ['HttpsFrag67890', 'https://u1:HttpsComboPass99@host.test/cb?access_token=HttpsTok12345#refresh_token=HttpsFrag67890'],
     ['secretToken123456789', 'https://example.com/auth/verify?token=secretToken123456789'],
     ['magicCode998877', 'https://example.com/callback?code=magicCode998877&state=ok'],
     ['sigValABC+123/==', 'https://example.com/dl?sig=sigValABC+123/=='],
@@ -101,6 +111,11 @@ test('scrubber passes all 36+ adversarial secret, token, URL-userinfo, and OTP p
     assert.equal(cleanKeepEmail.includes(needle), false, `LEAKED (redactEmails=false): ${needle} in "${cleanKeepEmail}"`);
   }
   assert.equal(scrubText('founder@example.org', { redactEmails: true }).includes('founder@example.org'), false);
+  // Ensure long non-matching URL finishes quickly (zero ReDoS)
+  const longUrl = `https://example.test/${'a'.repeat(10000)}`;
+  const t0 = performance.now();
+  assert.equal(scrubText(longUrl, { redactEmails: true }), longUrl);
+  assert.ok(performance.now() - t0 < 200, 'URL scrubber must avoid ReDoS on long non-matching URLs');
 });
 
 test('path security blocks UNC, ADS, trailing dot/space, DOS device names, NT prefixes, symlinks, and bad LLM URLs', async () => {

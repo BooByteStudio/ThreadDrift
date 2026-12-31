@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.1] - 2026-12-30
+
+- Fixed MCP `threads_search` query pre-scrub bug (`scrubText()` returns a string, not `{ text }`) so search returns ranked hits again while scrubbing secret queries before FTS5 execution.
+- Added Meta Graph/Page access token (`EAA...`) scrubbing and extended URL credential/token redaction to cover `wss?://`, `rediss?://`, and `amqps?://` plus combo URLs containing userinfo, query tokens, and fragment tokens (ordered `verify_link` before `url_userinfo`).
+- Fixed SQLite FTS5 `bm25()` column weight alignment (8 weights including the 2 leading `UNINDEXED` columns) so `chapter_title` outranks `original_title` and `source`.
+- Aligned `policy.mjs` `evaluateThreadPermission()` with `purgeExcludedByPolicy()` so custom `--exclude-title` patterns are enforced across all turns during `preview` and `sync`, preventing index-then-purge thrashing.
+- Guarded MCP `threads_status({ sync: true })` so unconsented default-deny state never creates an empty `archive.db`.
+- Updated `README.md` live demo GIF to the verified raw GitHub URL so npmjs.com and GitHub both render it cleanly, and aligned private-tag documentation with any-turn enforcement.
+
 ## 1.0.0 - 2026-12-30
 
 - Initial release of BooByte ThreadDrift (`threaddrift`), zero runtime npm dependencies (`dependencies: {}`), powered by Node.js 22.13+ built-in `node:sqlite` FTS5.

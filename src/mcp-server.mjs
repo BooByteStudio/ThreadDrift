@@ -10,7 +10,7 @@ import { createDefaultPolicy, evaluateThreadPermission, loadPolicy } from './pol
 import { scrubText } from './scrubber.mjs';
 import { detectAvailableLocalSources, seedDemoArchive, syncLocalArchive } from './sync-engine.mjs';
 
-export const THREADDRIFT_VERSION = '1.0.0';
+export const THREADDRIFT_VERSION = '1.0.1';
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 export const MCP_DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 

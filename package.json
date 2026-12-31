@@ -1,6 +1,6 @@
 {
   "name": "threaddrift",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "mcpName": "io.github.BooByteStudio/threaddrift",
   "description": "Zero-dependency local AI thread archiver, topic-drift auto-chaptering, and OTP-safe MCP recall.",
   "type": "module",
