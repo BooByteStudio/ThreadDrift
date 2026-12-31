@@ -244,6 +244,7 @@ async function runDemo(opts) {
     console.log('  npx -y threaddrift allow --source claude-code       # explicitly opt in only the tools you want');
     console.log('  npx -y threaddrift sync                             # passive read-only index + OTP scrubbing');
     console.log('  npx -y threaddrift search "your drifted topic"      # sub-5ms FTS5 chapter recall');
+    console.log('  npx -y threaddrift --mcp --demo                     # test read-only MCP stdio server (0 files read)');
   } finally {
     store.close();
   }

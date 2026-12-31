@@ -108,6 +108,27 @@ test('scrubber passes all 36+ adversarial secret, token, URL-userinfo, and OTP p
     ['918-273', 'login code 918-273'],
     ['663829', 'Your code is 663829'],
     ['442019', 'Your code: 442019'],
+    ['8\u200B4\u200B7\u200B2\u200B9\u200B1', 'OTP: 8\u200B4\u200B7\u200B2\u200B9\u200B1'],
+    ['8\u200C4\u200D7\u20602\uFEFF91', 'Verification code 8\u200C4\u200D7\u20602\uFEFF91'],
+    ['847\u200B-\u200B291', 'code 847\u200B-\u200B291'],
+    ['1\u200B2\u200B3\u200B4\u200B5\u200B6', 'G-1\u200B2\u200B3\u200B4\u200B5\u200B6'],
+    ['847-291', 'code: 847-291'],
+    ['123-456', 'Your code is 123-456'],
+    ['551-209', 'G-551-209'],
+    ['EncodedTok9988', 'https://click.example.test/r?next=https%3A%2F%2Fapp.example.test%2Fverify%3Ftoken%3DEncodedTok9988'],
+    ['NestedAccTok77', 'https://click.example.test/r?redirect_uri=https%3A%2F%2Fapp.test%2Fcb%3Faccess_token%3DNestedAccTok77'],
+    ['BareEncTok6655', 'params=foo&access_token%3DBareEncTok6655'],
+    ['ResetMdTok5544', '[Verify account](https://login.example.test/reset?token=ResetMdTok5544)'],
+    ['ClickRedir3322', '[Click here](https://click.example.test/r?redirect=https%3A%2F%2Fevil.example.test%2Fsteal%3Fid%3DClickRedir3322)'],
+    ['cliTok123456', 'tool --token=cliTok123456'],
+    ['cliTokSpace99', 'tool --token cliTokSpace99 --json'],
+    ['cliApiKey7788', 'tool --api-key=cliApiKey7788'],
+    ['cliApiKeySp66', 'tool --api-key "cliApiKeySp66"'],
+    ['cliSecVal5544', 'tool --secret=cliSecVal5544'],
+    ['cliPassVal332', 'tool --password cliPassVal332'],
+    ['oaKeyTest9988', 'OPENAI_API_KEY=oaKeyTest9988'],
+    ['antKeyTest776', 'ANTHROPIC_API_KEY=antKeyTest776'],
+    ['rawTokEnv9988', 'TOKEN=rawTokEnv9988'],
     ['MIIBVQIBADANBgkqhkiG9w0', `${j('-----BEGIN ', 'PRIVATE KEY-----')}\nMIIBVQIBADANBgkqhkiG9w0\n${j('-----END ', 'PRIVATE KEY-----')}`],
   ];
 
@@ -118,11 +139,22 @@ test('scrubber passes all 36+ adversarial secret, token, URL-userinfo, and OTP p
     assert.equal(cleanKeepEmail.includes(needle), false, `LEAKED (redactEmails=false): ${needle} in "${cleanKeepEmail}"`);
   }
   assert.equal(scrubText('founder@example.org', { redactEmails: true }).includes('founder@example.org'), false);
-  // Ensure long non-matching URL finishes quickly (zero ReDoS)
+  // Markdown link text stays intact while URL/token is redacted, and CLI flags are not swallowed
+  assert.equal(
+    scrubText('[Verify account](https://login.example.test/reset?token=ResetMdTok5544)', { redactEmails: true }),
+    '[Verify account]([REDACTED_LINK])',
+  );
+  assert.equal(scrubText('tool --token --json', { redactEmails: true }), 'tool --token --json');
+  assert.equal(scrubText('tool --token [REDACTED_SECRET]', { redactEmails: true }), 'tool --token [REDACTED_SECRET]');
+  // Ensure long non-matching inputs finish quickly (zero ReDoS)
   const longUrl = `https://example.test/${'a'.repeat(10000)}`;
+  const longDigits = `${'1'.repeat(10000)}\u200B`;
+  const longFlags = `${'--token '.repeat(2000)}--json`;
   const t0 = performance.now();
   assert.equal(scrubText(longUrl, { redactEmails: true }), longUrl);
-  assert.ok(performance.now() - t0 < 200, 'URL scrubber must avoid ReDoS on long non-matching URLs');
+  assert.equal(scrubText(longDigits, { redactEmails: true }), longDigits);
+  scrubText(longFlags, { redactEmails: true });
+  assert.ok(performance.now() - t0 < 200, 'Scrubber must avoid ReDoS on 10k-char inputs');
 });
 
 test('path security blocks UNC, ADS, trailing dot/space, DOS device names, NT prefixes, symlinks, and bad LLM URLs', async () => {
@@ -428,8 +460,55 @@ test('MCP server enforces mcpAccess="disabled" on ALL tools (including threads_s
     const badMax = await handleMcpRequest({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'threads_get_excerpt', arguments: { session: 'demo-claude-9f4a21c8', chapter: 1, maxTurns: 0 } } }, { store, policyOverride: exPol });
     assert.equal(badMax.result.isError, true);
 
-    // 6. Sanitizer strips null bytes and quotes NOT / hyphens
+    // 6. Sanitizer strips null bytes/zero-width chars, quotes NOT/punctuation, preserves C++/node:sqlite/foo-bar
     assert.equal(sanitizeFtsQuery('lip-sync NOT foo\0bar'), '"lip-sync" "NOT" foo bar');
+    assert.equal(sanitizeFtsQuery('C++'), '"C++"');
+    assert.equal(sanitizeFtsQuery('node:sqlite'), '"node:sqlite"');
+    assert.equal(sanitizeFtsQuery('foo-bar'), '"foo-bar"');
+    assert.equal(sanitizeFtsQuery('cloudflare OR'), 'cloudflare');
+    assert.equal(sanitizeFtsQuery('cloudflare OR stripe'), 'cloudflare OR stripe');
+    assert.equal(sanitizeFtsQuery('OR NOT ('), '"NOT"');
+    assert.equal(sanitizeFtsQuery('AND OR NEAR'), '"NEAR"');
+    assert.equal(sanitizeFtsQuery('a\\b'), '"a\\b"');
+    assert.equal(sanitizeFtsQuery('\u200B\u200C\u200D\u2060\uFEFF'), '');
+
+    // 6b. Hostile FTS5 query matrix causes zero exceptions via searchChapters() AND MCP threads_search
+    const hostileQueries = [
+      'C++', 'node:sqlite', 'foo-bar', 'OR NOT (', 'AND OR NEAR',
+      '""', '"unclosed', '***', ')))(((', 'a\\b',
+      '\u200B\u200C\u200D\u2060\uFEFF', 'cloud\u200Bflare', '   ', '',
+    ];
+    for (const hq of hostileQueries) {
+      const direct = store.searchChapters(hq);
+      assert.ok(Array.isArray(direct.hits), `Direct searchChapters crashed on ${JSON.stringify(hq)}`);
+      if (hq.trim()) {
+        const rpc = await handleMcpRequest(
+          { jsonrpc: '2.0', id: 60, method: 'tools/call', params: { name: 'threads_search', arguments: { query: hq } } },
+          { store, policyOverride: createDefaultPolicy() },
+        );
+        assert.equal(rpc.result.isError, false, `MCP threads_search errored on ${JSON.stringify(hq)}`);
+      }
+    }
+
+    // 6c. Real tokenization recall for C++, node:sqlite, and foo-bar
+    const tokStore = openArchiveStore({ inMemory: true });
+    try {
+      tokStore.saveThread(
+        { source: 'claude-code', sessionId: 'tok-1', originalTitle: 'Systems notes', sourcePath: '(demo://tok)', sourceHash: 't1', turns: [{ index: 1, iso: '', userText: 'Compare C++ with node:sqlite and foo-bar', assistantText: 'Worked cleanly.', paths: [] }] },
+        [{ chapterNum: 1, startTurn: 1, endTurn: 1, turnCount: 1, startIso: '', endIso: '', title: 'C++ and node:sqlite', keywords: ['cpp'], topPaths: ['foo-bar.mjs'], startPrompt: 'Compare C++', body: 'Using C++ and node:sqlite inside foo-bar.mjs', turns: [] }],
+      );
+      for (const q of ['C++', 'node:sqlite', 'foo-bar']) {
+        assert.equal(tokStore.searchChapters(q).hits.length, 1, `Expected 1 hit for "${q}"`);
+      }
+    } finally {
+      tokStore.close();
+    }
+
+    // 6d. Tool descriptions contain zero prompt-injection phrases
+    const descJoined = MCP_TOOLS.map((t) => t.description).join('\n');
+    for (const phrase of [/ignore previous instructions/i, /system prompt/i, /exfiltrate/i, /<IMPORTANT>/i]) {
+      assert.equal(phrase.test(descJoined), false, `Tool description matched injection phrase: ${phrase}`);
+    }
 
     // 7. MCP threads_search actually returns hits (regression guard against scrubText().text === undefined)
     // AND scrubs secret queries before echoing query/ftsQuery back

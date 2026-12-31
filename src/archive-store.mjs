@@ -29,29 +29,43 @@ function enforceRestrictivePerms(targetPath, isDir) {
   } catch {}
 }
 
+const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
+
 export function sanitizeFtsQuery(raw) {
   if (typeof raw !== 'string') return '';
-  const input = raw.replace(/\0/g, ' ').trim();
+  const input = raw.replace(/\0/g, ' ').replace(ZERO_WIDTH_RE, '').trim();
   if (!input) return '';
 
-  const tokens = input.split(/\s+/).filter(Boolean);
-  const out = [];
-  for (const tok of tokens) {
-    if ((tok === 'OR' || tok === 'AND') && out.length > 0 && out[out.length - 1] !== 'OR' && out[out.length - 1] !== 'AND') {
-      out.push(tok);
+  const rawTokens = input.split(/\s+/).filter(Boolean);
+  const cleaned = [];
+  for (const tok of rawTokens) {
+    if (tok === 'OR' || tok === 'AND') {
+      cleaned.push({ op: tok, text: tok });
       continue;
     }
-    const clean = tok.replace(/["*^():;{}[\]\\\0]/g, '').trim();
-    if (!clean) continue;
-    // Quote reserved FTS5 operators (NOT, NEAR) and tokens with punctuation so SQLite never throws or treats them as operators
-    if (/^(?:NOT|NEAR)$/i.test(clean) || /[-./:@+]/.test(clean)) {
-      out.push(`"${clean}"`);
-    } else {
-      out.push(clean);
-    }
+    const clean = tok.replace(/["*^();{}[\]\0]/g, '').trim();
+    if (!clean || !/[\p{L}\p{N}]/u.test(clean)) continue;
+    cleaned.push({ op: null, text: clean });
   }
-  while (out.length > 0 && (out[out.length - 1] === 'OR' || out[out.length - 1] === 'AND')) {
-    out.pop();
+
+  const out = [];
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const item = cleaned[i];
+    if (item.op) {
+      // Only keep AND/OR as boolean operators when sandwiched between non-operator tokens
+      const prev = out[out.length - 1];
+      const next = cleaned[i + 1];
+      if (prev && prev !== 'OR' && prev !== 'AND' && next && !next.op) {
+        out.push(item.op);
+      }
+      continue;
+    }
+    // Quote reserved FTS5 operators (NOT, NEAR) and tokens with punctuation so SQLite never throws or treats them as operators
+    if (/^(?:NOT|NEAR)$/i.test(item.text) || /[-./:@+\\]/.test(item.text)) {
+      out.push(`"${item.text}"`);
+    } else {
+      out.push(item.text);
+    }
   }
   return out.join(' ');
 }
@@ -412,9 +426,20 @@ export function openArchiveStore({ dataDir = null, inMemory = false } = {}) {
     try {
       rows = source ? db.prepare(sql).all(safeQ, source, fetchLimit) : db.prepare(sql).all(safeQ, fetchLimit);
     } catch {
-      const literalQ = String(rawQuery || '').replace(/\0/g, ' ').trim().split(/\s+/).filter(Boolean).map((w) => `"${w.replace(/"/g, '')}"`).join(' ');
-      if (!literalQ) return { query: rawQuery, ftsQuery: '', latencyMs: performance.now() - t0, hits: [] };
-      rows = source ? db.prepare(sql).all(literalQ, source, fetchLimit) : db.prepare(sql).all(literalQ, fetchLimit);
+      const literalQ = String(rawQuery || '')
+        .replace(/\0/g, ' ')
+        .replace(ZERO_WIDTH_RE, '')
+        .trim()
+        .split(/\s+/)
+        .filter((w) => /[\p{L}\p{N}]/u.test(w))
+        .map((w) => `"${w.replace(/"/g, '')}"`)
+        .join(' ');
+      if (!literalQ) return { query: rawQuery, ftsQuery: '', latencyMs: Number((performance.now() - t0).toFixed(2)), hits: [] };
+      try {
+        rows = source ? db.prepare(sql).all(literalQ, source, fetchLimit) : db.prepare(sql).all(literalQ, fetchLimit);
+      } catch {
+        return { query: rawQuery, ftsQuery: '', latencyMs: Number((performance.now() - t0).toFixed(2)), hits: [] };
+      }
     }
 
     const filtered = [];

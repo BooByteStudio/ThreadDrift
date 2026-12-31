@@ -79,7 +79,7 @@ const SECRET_RULES = [
   },
   {
     name: 'verify_link',
-    re: /(?:https?|wss?|rediss?|amqps?):\/\/[^\s"'<>)]+(?:verify|confirm|magic[-_]?link|reset[-_]?password|auth[-_]?code|one[-_]?time|signin[-_]?token|[?&#][A-Za-z0-9_.-]*(?:token|code|sig|signature|key|secret|password|passwd|session)=[A-Za-z0-9\-._~+/=%]{6,})[^\s"'<>)]*/gi,
+    re: /(?:https?|wss?|rediss?|amqps?):\/\/[^\s"'<>)]+(?:verify|confirm|magic[-_]?link|reset[-_]?password|\/reset(?:[/?#]|$)|auth[-_]?code|one[-_]?time|signin[-_]?token|(?:[?&#]|%3[fF]|%26)[A-Za-z0-9_.-]*(?:(?:token|code|sig|signature|key|secret|password|passwd|session)(?:=|%3[dD])[A-Za-z0-9\-._~+/=%]{6,}|(?:redirect(?:_uri)?|next|url)(?:=|%3[dD])(?:https?(?::|%3[aA])|\/\/|%2[fF]%2[fF])))[^\s"'<>)]*/gi,
     replace: () => '[REDACTED_LINK]',
   },
   {
@@ -93,8 +93,18 @@ const SECRET_RULES = [
     replace: (_m, scheme, _creds, at) => `${scheme}[REDACTED_CREDENTIALS]${at}`,
   },
   {
+    name: 'encoded_token_param',
+    re: /(\b(?:access_token|refresh_token|id_token|client_secret|auth_token|api_key|token|password|passwd|secret)%3[dD])([A-Za-z0-9\-._~+/=%]{6,})/gi,
+    replace: (_m, prefix) => `${prefix}[REDACTED_SECRET]`,
+  },
+  {
+    name: 'cli_flag_secret',
+    re: /((?:^|[\s"'`(,;])--(?:access[-_]?token|refresh[-_]?token|auth[-_]?token|api[-_]?key|apikey|client[-_]?secret|webhook[-_]?secret|secret[-_]?key|secret|token|password|passwd|bearer)(?:=|\s+)["']?)(?!\[REDACTED)(?!-{1,2}[A-Za-z])([^\s"'`),;]{5,})(["']?)/gi,
+    replace: (_m, prefix, _val, suffix) => `${prefix}[REDACTED_SECRET]${suffix}`,
+  },
+  {
     name: 'generic_env_secret',
-    re: /((?:^|[\s"'`(,;])(?:[A-Z0-9_]*?(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN|SIGNING_SECRET|WEBHOOK_SECRET|GITHUB_TOKEN|NPM_TOKEN|OPENAI_KEY|RESEND_KEY))\s*[=:]\s*["']?)([^\s"'`),;]{8,})(["']?)/gi,
+    re: /((?:^|[\s"'`(,;])(?:[A-Z0-9_]*?(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN|SIGNING_SECRET|WEBHOOK_SECRET|GITHUB_TOKEN|NPM_TOKEN|OPENAI_KEY|RESEND_KEY))\s*[=:]\s*["']?|(?:^|[\s"'`(,;])TOKEN\s*=\s*["']?)([^\s"'`),;]{8,})(["']?)/gi,
     replace: (_m, prefix, _val, suffix) => `${prefix}[REDACTED_SECRET]${suffix}`,
   },
   {
@@ -103,13 +113,23 @@ const SECRET_RULES = [
     replace: (_m, prefix, _val, suffix) => `${prefix}[REDACTED_SECRET]${suffix}`,
   },
   {
-    name: 'google_g_otp',
-    re: /\bG[-\s]\d{6}\b/gi,
+    name: 'zwsp_otp',
+    re: /(?<![A-Za-z0-9])(?:G[\u200B-\u200D\u2060\uFEFF]*[-\s][\u200B-\u200D\u2060\uFEFF]*)?(?=[\d\-]{1,8}[\u200B-\u200D\u2060\uFEFF]+[\d\-])\d(?:[\u200B-\u200D\u2060\uFEFF]*\d){2}(?:[\u200B-\u200D\u2060\uFEFF]*[-\s][\u200B-\u200D\u2060\uFEFF]*\d(?:[\u200B-\u200D\u2060\uFEFF]*\d){2}|(?:[\u200B-\u200D\u2060\uFEFF]*\d){1,5})(?!\d)/gi,
     replace: () => '[REDACTED_OTP]',
   },
   {
+    name: 'google_g_otp',
+    re: /\bG[-\s](?:\d{3}-\d{3}|\d{6})\b/gi,
+    replace: () => '[REDACTED_OTP]',
+  },
+  {
+    name: 'code_hyphen_otp',
+    re: /(\b(?:code|otp|2fa|mfa|pin|passcode|totp)\s*(?:is\s*)?[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?\d{3}-\d{3}\b/gi,
+    replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
+  },
+  {
     name: 'otp_label_direct',
-    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code|number)?\s*[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
+    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code\s+is|code|number)?\s*[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
   },
   {
