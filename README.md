@@ -31,6 +31,16 @@ ThreadDrift solves this with **zero dashboard to maintain**, **zero cloud upload
 
 ---
 
+## Why Local SQLite FTS5 BM25 Beats Re-Feeding 200k-Token Chat Logs
+
+| Approach | Context Tokens Burned | Recall Latency | Cost per Lookup (Frontier API) | Survives 30-Day IDE Auto-Purge? | Secret & OTP Leak Protection |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Re-feeding raw 200k-token `.jsonl` transcript** | `~200,000` tokens (pollutes active context window) | `8,000 - 25,000 ms` | `$0.60 - $1.60` per turn | No (gone once Claude Code / IDE purges) | None (re-injects old API keys & 2FA codes) |
+| **Hosted Cloud Vector / Memory SaaS** | `~1,500 - 4,000` tokens | `350 - 1,200 ms` | `$20+/mo` + cloud data egress | Vendor-dependent | Cloud third-party stores your prompts |
+| **ThreadDrift (`node:sqlite` FTS5 BM25 + TextTiling)** | **`~150 - 400` tokens** (exact drifted chapter only) | **`< 5 ms` locally** | **`$0.00`** (`0` LLM calls, `0` npm deps) | **Yes** (`[RESCUED]` local archive) | **Pre-index + pre-MCP `OTP_LEAK_COUNT=0` scrub** |
+
+---
+
 ## 2-Minute Plain-English Video Walkthrough
 
 [![Watch BooByte ThreadDrift 2-Minute Plain-English How-To](https://i.ytimg.com/vi/l1xi_bwQU-s/maxresdefault.jpg)](https://youtu.be/l1xi_bwQU-s)

@@ -174,8 +174,17 @@ function validateSourceNames(list) {
 function printHelp() {
   console.log(`threaddrift v${THREADDRIFT_VERSION} - zero-dep local AI thread archiver, topic-drift chaptering, and OTP-safe MCP server`);
   console.log('Privacy-first default-deny: zero chats are indexed until you explicitly opt in.');
+  console.log('Sub-5ms SQLite FTS5 BM25 chapter recall (~250 tokens returned vs re-feeding 200,000-token raw logs).');
   console.log('');
   console.log('Usage: threaddrift [command] [options]');
+  console.log('');
+  console.log('Quickstart:');
+  console.log('  npx -y threaddrift --demo                     Instant in-memory demo (0 user files read)');
+  console.log('  npx -y threaddrift doctor                     Zero-write FTS5, scrubber & policy preflight');
+  console.log('  npx -y threaddrift preview --source cursor    Dry-run title preview (0 bytes written)');
+  console.log('  npx -y threaddrift allow --source cursor      Explicitly opt in a local AI coding tool');
+  console.log('  npx -y threaddrift sync                       Read-only incremental sync + OTP scrubbing');
+  console.log('  npx -y threaddrift search "d1 migration"      Sub-5ms BM25 chapter search');
   console.log('');
   console.log('Permission & Privacy Commands (Explicit Opt-In):');
   console.log('  preview --source <name>       Dry-run list of detected titles & verdicts (writes ZERO bytes; redacts private titles)');

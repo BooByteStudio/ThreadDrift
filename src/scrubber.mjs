@@ -79,12 +79,12 @@ const SECRET_RULES = [
   },
   {
     name: 'bare_jwt',
-    re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    re: /(?:(?<=%(?:25){0,3}3[dD])|\b)eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gi,
     replace: () => '[REDACTED_JWT]',
   },
   {
     name: 'verify_link',
-    re: /(?:https?|wss?|rediss?|amqps?):\/\/[^\s"'<>)]+(?:verify|confirm|magic[-_]?link|reset[-_]?password|\/reset(?:[/?#]|$)|auth[-_]?code|one[-_]?time|signin[-_]?token|(?:[?&#]|%3[fF]|%26)[A-Za-z0-9_.-]*(?:(?:token|code|sig|signature|key|secret|password|passwd|session)(?:=|%3[dD])[A-Za-z0-9\-._~+/=%]{6,}|(?:redirect(?:_uri)?|next|url)(?:=|%3[dD])(?:https?(?::|%3[aA])|\/\/|%2[fF]%2[fF])))[^\s"'<>)]*/gi,
+    re: /(?:https?|wss?|rediss?|amqps?):\/\/[^\s"'<>)]+(?:verify|confirm|magic[-_]?link|reset[-_]?password|\/reset(?:[/?#]|$)|auth[-_]?code|one[-_]?time|signin[-_]?token|(?:[?&#]|%(?:25){0,3}3[fF]|%(?:25){0,3}26)[A-Za-z0-9_.-]*(?:(?:token|code|sig|signature|key|secret|password|passwd|session)(?:=|%(?:25){0,3}3[dD])[A-Za-z0-9\-._~+/=%]{6,}|(?:redirect(?:_uri)?|next|url)(?:=|%(?:25){0,3}3[dD])(?:https?(?::|%(?:25){0,3}3[aA])|\/\/|%(?:25){0,3}2[fF]%(?:25){0,3}2[fF])))[^\s"'<>)]*/gi,
     replace: () => '[REDACTED_LINK]',
   },
   {
@@ -99,7 +99,7 @@ const SECRET_RULES = [
   },
   {
     name: 'encoded_token_param',
-    re: /(\b(?:access_token|refresh_token|id_token|client_secret|auth_token|api_key|token|password|passwd|secret)%3[dD])([A-Za-z0-9\-._~+/=%]{6,})/gi,
+    re: /(\b(?:access_token|refresh_token|id_token|client_secret|auth_token|api_key|token|password|passwd|secret)%(?:25){0,3}3[dD])([A-Za-z0-9\-._~+/=%]{6,})/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_SECRET]`,
   },
   {
@@ -118,8 +118,13 @@ const SECRET_RULES = [
     replace: (_m, prefix, _val, suffix) => `${prefix}[REDACTED_SECRET]${suffix}`,
   },
   {
+    name: 'html_entity_otp',
+    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp|verification\s+code|security\s+code|login\s+code|one[- ]?time\s+code|your\s+code(?:\s+is)?)\b[^\d&\n]{0,20})(?:&#(?:0*(?:4[89]|5[0-7])|x0*3[0-9]);[\s-]*){4,8}/gi,
+    replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
+  },
+  {
     name: 'zwsp_otp',
-    re: /(?<![A-Za-z0-9])(?:G[\u200B-\u200D\u2060\uFEFF]*[-\s][\u200B-\u200D\u2060\uFEFF]*)?(?=[\d\-]{1,8}[\u200B-\u200D\u2060\uFEFF]+[\d\-])\d(?:[\u200B-\u200D\u2060\uFEFF]*\d){2}(?:[\u200B-\u200D\u2060\uFEFF]*[-\s][\u200B-\u200D\u2060\uFEFF]*\d(?:[\u200B-\u200D\u2060\uFEFF]*\d){2}|(?:[\u200B-\u200D\u2060\uFEFF]*\d){1,5})(?!\d)/gi,
+    re: /(?<![A-Za-z0-9])(?:G[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*[-\s][\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*)?(?=[\d\-]{1,8}[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+[\d\-])\d(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d){2}(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*[-\s][\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d){2}|(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d){1,5})(?!\d)/gi,
     replace: () => '[REDACTED_OTP]',
   },
   {
@@ -134,17 +139,17 @@ const SECRET_RULES = [
   },
   {
     name: 'otp_label_direct',
-    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code\s+is|code|number)?\s*[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
+    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code\s+is|code|number)?\s*[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?(?:(?:\d\s+){5}\d|\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
   },
   {
     name: 'otp_code',
-    re: /(\b(?:verification|security|login|sign[- ]?in|one[- ]?time|2fa|mfa|passcode|otp|auth(?:entication)?|confirm(?:ation)?)\s+(?:code|pin|number|token)\b[^\d\n]{0,28})(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
+    re: /(\b(?:verification|security|login|sign[- ]?in|one[- ]?time|2fa|mfa|passcode|otp|auth(?:entication)?|confirm(?:ation)?)\s+(?:code|pin|number|token)\b[^\d\n]{0,28})(?:[A-Za-z]{1,4}-)?(?:(?:\d\s+){5}\d|\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
   },
   {
     name: 'short_code_phrase',
-    re: /(\byour\s+(?:[\w-]+\s+)?code(?:\s+is)?\s*(?:[:=\-]\s*|\s+))(?:[A-Za-z]{1,4}-)?(?:\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
+    re: /(\byour\s+(?:[\w-]+\s+)?code(?:\s+is)?\s*(?:[:=\-]\s*|\s+))(?:[A-Za-z]{1,4}-)?(?:(?:\d\s+){5}\d|\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
   },
 ];
@@ -157,7 +162,7 @@ export function createScrubStats() {
 }
 
 export function scrubText(input, { stats = null, redactEmails = true } = {}) {
-  let out = String(input ?? '');
+  let out = String(input ?? '').replace(/\0/g, '');
   if (!out) return '';
 
   for (const rule of SECRET_RULES) {
@@ -196,16 +201,18 @@ export function stripPlatformBoilerplate(input) {
 export function isUnsafePath(filePath) {
   const s = String(filePath || '');
   if (!s || s.includes('\0')) return true;
+  if (/(?:%2e%2e|\.\.%2f|\.\.%5c)/i.test(s)) return true;
   // Block Win32/NT device namespaces (\??\, \\?\, \\.\) and UNC network paths (\\server\share or //server/share)
   if (/^\\+\?\?\\/.test(s) || /^\\\\[?.]\\/.test(s) || /^\\\\/.test(s) || /^\/\//.test(s)) return true;
   // Block NTFS Alternate Data Streams (colon after optional drive letter prefix like C:\)
   const afterDrive = s.replace(/^[A-Za-z]:[\\/]/, '');
   if (afterDrive.includes(':')) return true;
 
-  // Validate individual path segments against Windows trailing dot/space and reserved DOS device names
+  // Validate individual path segments against traversal (..), Windows trailing dot/space, and reserved DOS device names
   const segments = afterDrive.split(/[\\/]+/).filter(Boolean);
   for (const seg of segments) {
-    if (seg === '.' || seg === '..') continue;
+    if (seg === '.') continue;
+    if (seg === '..') return true;
     if (/[.\s]$/.test(seg)) return true;
     if (DOS_DEVICE_RE.test(seg)) return true;
   }

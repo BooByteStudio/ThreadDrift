@@ -43,7 +43,7 @@ function assertSafeReadableFile(filePath, { enforceMaxBytes = true } = {}) {
 
 export function extractFileStems(text) {
   const stems = new Set();
-  const s = String(text || '');
+  const s = String(text || '').slice(0, 65536);
   for (const m of s.matchAll(FILE_PATH_RE)) {
     const base = m[0].split(/[\\/]/).pop().toLowerCase();
     if (base && base.length >= 4 && base.length <= 64) stems.add(base);
@@ -146,7 +146,11 @@ function extractTextFromContentField(content) {
       parts.push(block.text);
       extractFileStems(block.text).forEach((p) => pathSet.add(p));
     } else if (block.type === 'tool_use' && block.input) {
-      extractFileStems(JSON.stringify(block.input)).forEach((p) => pathSet.add(p));
+      let serializedInput = '';
+      try {
+        serializedInput = JSON.stringify(block.input).slice(0, 16384);
+      } catch {}
+      extractFileStems(serializedInput).forEach((p) => pathSet.add(p));
     }
   }
   return { text: parts.join('\n'), paths: [...pathSet] };
