@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openArchiveStore, sanitizeFtsQuery } from '../src/archive-store.mjs';
 import { isLoopbackUrl, polishChapterTitlesWithLocalLlm } from '../src/drift-engine.mjs';
-import { MCP_TOOLS, THREADDRIFT_VERSION, handleMcpRequest } from '../src/mcp-server.mjs';
+import { MCP_TOOLS, THREADDRIFT_VERSION, handleMcpRequest, startStdioMcpServer } from '../src/mcp-server.mjs';
 import {
   discoverLocalSources,
   parseAntigravityFile,
@@ -994,6 +995,129 @@ test('30-case adversarial parser, multi-encoded OTP/JWT/magic-link redaction, an
     executedCases += 1; // Case 30
 
     assert.equal(executedCases, 30, 'Expected all 30 adversarial fuzz cases to execute');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('greybeard regression: corrupt policy.json fails CLOSED (even with imported threads), strict JSON-RPC notifications/-32602, and bounded Content-Length/NDJSON framing', async () => {
+  const tmp = makeTempDir();
+  try {
+    // 1. Corrupt policy.json on disk must fail CLOSED (mcpAccess="disabled") and NEVER expose chatgpt-export threads!
+    const dataDir = path.join(tmp, 'data');
+    const expPath = path.join(tmp, 'export.json');
+    fs.writeFileSync(
+      expPath,
+      JSON.stringify([
+        {
+          uuid: 'imp-secret-1',
+          name: 'Confidential Imported Chat',
+          chat_messages: [
+            { sender: 'human', text: 'Imported secret roadmap alpha777' },
+            { sender: 'assistant', text: 'Stored imported roadmap alpha777.' },
+          ],
+        },
+      ]),
+      'utf8',
+    );
+
+    const store = openArchiveStore({ dataDir });
+    try {
+      await syncLocalArchive(store, { dataDir, importPath: expPath });
+      assert.equal(store.getStatus().threadCount, 1);
+
+      // Simulate user hand-editing policy.json with a syntax error (trailing comma)
+      fs.writeFileSync(path.join(dataDir, 'policy.json'), '{ "mcpAccess": "disabled", "ignoredSessions": ["imp-secret-1", ], }', 'utf8');
+
+      const loaded = loadPolicy(dataDir);
+      assert.equal(loaded.mcpAccess, 'disabled');
+      assert.equal(loaded.consentGranted, false);
+      assert.equal(loaded.policyCorrupt, true);
+
+      const mcpSearch = await handleMcpRequest(
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'threads_search', arguments: { query: 'alpha777' } } },
+        { store, dataDir },
+      );
+      assert.equal(mcpSearch.result.isError, true);
+      assert.doesNotMatch(mcpSearch.result.content[0].text, /alpha777|Confidential/);
+
+      const mcpStatus = await handleMcpRequest(
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'threads_status', arguments: {} } },
+        { store, dataDir },
+      );
+      assert.equal(mcpStatus.result.isError, true);
+
+      const syncBlocked = await syncLocalArchive(store, { dataDir, importPath: expPath });
+      assert.equal(syncBlocked.policyCorrupt, true);
+      assert.equal(syncBlocked.indexedThreads, 0);
+
+      const prevBlocked = previewLocalArchive({ dataDir, importPath: expPath });
+      assert.equal(prevBlocked.policyCorrupt, true);
+      assert.equal(prevBlocked.items.length, 0);
+    } finally {
+      store.close();
+    }
+
+    // 2. Strict JSON-RPC 2.0 notifications (any message without "id" or starting with "notifications/") return null
+    for (const notif of [
+      { jsonrpc: '2.0', method: 'notifications/roots/list_changed' },
+      { jsonrpc: '2.0', method: 'notifications/progress', params: { token: 1 } },
+      { jsonrpc: '2.0', method: 'ping' },
+      { jsonrpc: '2.0', id: 99, method: 'notifications/initialized' },
+    ]) {
+      const r = await handleMcpRequest(notif, { demoMode: true });
+      assert.equal(r, null, `Notification must emit zero response: ${JSON.stringify(notif)}`);
+    }
+
+    // Non-string method with id -> -32600
+    const badMethod = await handleMcpRequest({ jsonrpc: '2.0', id: 5, method: 12345 }, { demoMode: true });
+    assert.equal(badMethod.error.code, -32600);
+    assert.equal(badMethod.id, 5);
+
+    // Non-object params, missing tool name, non-object arguments, and unknown tool name -> -32602
+    for (const badCall of [
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: 'not-an-object' },
+      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: [] },
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 123 } },
+      { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'threads_status', arguments: 'wrong-string' } },
+      { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'threads_status', arguments: [1, 2, 3] } },
+      { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'nonexistent_tool', arguments: {} } },
+    ]) {
+      const r = await handleMcpRequest(badCall, { demoMode: true });
+      assert.equal(r.error?.code, -32602, `Expected -32602 for ${JSON.stringify(badCall)}`);
+    }
+
+    // 3. Bounded stdio stream: BOM Content-Length, oversized line rejection (-32600), and clean recovery
+    const inStream = new PassThrough();
+    const outStream = new PassThrough();
+    const outChunks = [];
+    outStream.on('data', (c) => outChunks.push(c));
+
+    const srvPromise = startStdioMcpServer({
+      demoMode: true,
+      input: inStream,
+      output: outStream,
+      maxFrameBytes: 512,
+    });
+
+    // Frame 1: UTF-8 BOM + Content-Length ping
+    const pingBody = JSON.stringify({ jsonrpc: '2.0', id: 'cl-bom', method: 'ping' });
+    inStream.write(`\uFEFFContent-Length: ${Buffer.byteLength(pingBody, 'utf8')}\r\n\r\n${pingBody}`);
+    // Frame 2: Notification without id (must emit 0 bytes!)
+    inStream.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/roots/list_changed' })}\n`);
+    // Frame 3: Oversized NDJSON line (> 512 bytes) split across two chunks
+    inStream.write(`{"jsonrpc":"2.0","id":"big","pad":"${'x'.repeat(350)}`);
+    inStream.write(`${'y'.repeat(350)}"}\n`);
+    // Frame 4: Follow-up valid NDJSON ping after overflow recovery
+    inStream.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'after-overflow', method: 'ping' })}\n`);
+    inStream.end();
+
+    await srvPromise;
+    const rawOut = Buffer.concat(outChunks).toString('utf8');
+    assert.match(rawOut, /^Content-Length: \d+\r\n\r\n\{"jsonrpc":"2\.0","id":"cl-bom","result":\{\}\}/);
+    assert.match(rawOut, /"code":-32600/);
+    assert.match(rawOut, /"id":"after-overflow","result":\{\}/);
+    assert.doesNotMatch(rawOut, /roots\/list_changed/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

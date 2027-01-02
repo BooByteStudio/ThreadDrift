@@ -4,7 +4,6 @@
 
 import fs from 'node:fs';
 import process from 'node:process';
-import readline from 'node:readline';
 import { getArchiveDbPath, openArchiveStore } from './archive-store.mjs';
 import { createDefaultPolicy, evaluateThreadPermission, loadPolicy } from './policy.mjs';
 import { scrubText } from './scrubber.mjs';
@@ -13,6 +12,7 @@ import { detectAvailableLocalSources, seedDemoArchive, syncLocalArchive } from '
 export const THREADDRIFT_VERSION = '1.0.1';
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 export const MCP_DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+export const MAX_MCP_FRAME_BYTES = 4 * 1024 * 1024;
 
 const READ_ONLY_ANNOTATIONS = Object.freeze({
   readOnlyHint: true,
@@ -175,22 +175,30 @@ function makePolicyRowFilter(policy) {
   };
 }
 
+const KNOWN_TOOL_NAMES = new Set(MCP_TOOLS.map((t) => t.name));
+
 export async function handleMcpRequest(req, { store = null, ensureStore = null, dataDir = null, demoMode = false, syncOptions = {}, policyOverride = null }) {
   if (!req || typeof req !== 'object' || Array.isArray(req)) {
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
   }
 
-  const id = req.id;
+  const hasId = Object.prototype.hasOwnProperty.call(req, 'id') && req.id !== undefined;
+  const id = hasId ? req.id : null;
   const method = req.method;
-  const params = req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? req.params : {};
 
-  if (typeof method !== 'string' || !method) {
-    return { jsonrpc: '2.0', id: id ?? null, error: { code: -32600, message: 'Invalid Request: missing method' } };
-  }
-
-  if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+  if (typeof method !== 'string' || !method.trim()) {
+    if (hasId || Object.keys(req).length === 0) {
+      return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } };
+    }
     return null;
   }
+
+  // JSON-RPC 2.0 notifications (any message without "id" or starting with "notifications/") never receive a response
+  if (!hasId || method.startsWith('notifications/')) {
+    return null;
+  }
+
+  const params = req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? req.params : {};
 
   if (method === 'initialize') {
     const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
@@ -224,10 +232,23 @@ export async function handleMcpRequest(req, { store = null, ensureStore = null, 
   }
 
   if (method === 'tools/call') {
-    const name = params.name;
-    const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
-      ? params.arguments
-      : {};
+    if (!req.params || typeof req.params !== 'object' || Array.isArray(req.params)) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: expected params object' } };
+    }
+    const name = typeof req.params.name === 'string' ? req.params.name.trim() : '';
+    if (!name) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: missing tool name' } };
+    }
+    if (
+      req.params.arguments !== undefined &&
+      (req.params.arguments === null || typeof req.params.arguments !== 'object' || Array.isArray(req.params.arguments))
+    ) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: arguments must be a JSON object' } };
+    }
+    if (!KNOWN_TOOL_NAMES.has(name)) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
+    }
+    const args = req.params.arguments ?? {};
     const policy = getEffectivePolicy({ dataDir, demoMode, policyOverride });
 
     try {
@@ -371,7 +392,7 @@ export async function handleMcpRequest(req, { store = null, ensureStore = null, 
         return {
           jsonrpc: '2.0',
           id,
-          error: { code: -32601, message: `Unknown tool: ${name}` },
+          error: { code: -32602, message: `Unknown tool: ${name}` },
         };
       }
 
@@ -404,7 +425,14 @@ export async function handleMcpRequest(req, { store = null, ensureStore = null, 
   };
 }
 
-export async function startStdioMcpServer({ dataDir = null, demoMode = false, syncOptions = {} } = {}) {
+export async function startStdioMcpServer({
+  dataDir = null,
+  demoMode = false,
+  syncOptions = {},
+  input = process.stdin,
+  output = process.stdout,
+  maxFrameBytes = MAX_MCP_FRAME_BYTES,
+} = {}) {
   let activeStore = null;
   if (demoMode) {
     activeStore = openArchiveStore({ inMemory: true });
@@ -419,39 +447,163 @@ export async function startStdioMcpServer({ dataDir = null, demoMode = false, sy
     return activeStore;
   };
 
-  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const writeLine = (obj) => {
-    process.stdout.write(`${JSON.stringify(obj)}\n`);
+  let buffer = Buffer.alloc(0);
+  let discardingOversizedLine = false;
+  let queue = Promise.resolve();
+
+  const writeFramed = (obj, useContentLength = false) => {
+    const jsonText = JSON.stringify(obj);
+    if (useContentLength) {
+      const bytes = Buffer.from(jsonText, 'utf8');
+      output.write(`Content-Length: ${bytes.length}\r\n\r\n`);
+      output.write(bytes);
+    } else {
+      output.write(`${jsonText}\n`);
+    }
   };
 
-  // Serialize JSON-RPC requests in FIFO order and drain before closing SQLite store on stdin EOF
-  let queue = Promise.resolve();
-  rl.on('line', (line) => {
-    const trimmed = String(line || '').trim();
-    if (!trimmed) return;
+  const enqueuePayload = (rawFrame, useContentLength) => {
+    const cleaned = String(rawFrame || '').replace(/^\uFEFF/, '').trim();
+    if (!cleaned) return;
     queue = queue
       .then(async () => {
         let req;
         try {
-          req = JSON.parse(trimmed);
+          req = JSON.parse(cleaned);
         } catch {
-          writeLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+          writeFramed({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, useContentLength);
           return;
         }
         const resp = await handleMcpRequest(req, { store: activeStore, ensureStore, dataDir, demoMode, syncOptions });
-        if (resp) writeLine(resp);
+        if (resp) writeFramed(resp, useContentLength);
       })
       .catch((err) => {
-        writeLine({ jsonrpc: '2.0', id: null, error: { code: -32603, message: err?.message || 'Internal error' } });
+        writeFramed(
+          { jsonrpc: '2.0', id: null, error: { code: -32603, message: err?.message || 'Internal error' } },
+          useContentLength,
+        );
       });
-  });
+  };
 
-  rl.on('close', () => {
-    queue.finally(() => {
-      if (activeStore) {
-        activeStore.close();
-        activeStore = null;
-      }
+  const enqueueFrameError = (code, message, useContentLength) => {
+    queue = queue.then(() => {
+      writeFramed({ jsonrpc: '2.0', id: null, error: { code, message } }, useContentLength);
     });
+  };
+
+  const drainBuffer = () => {
+    while (buffer.length > 0) {
+      let start = 0;
+      while (start < buffer.length && (buffer[start] === 0x0d || buffer[start] === 0x0a)) {
+        start += 1;
+      }
+      if (start > 0) buffer = buffer.subarray(start);
+      if (buffer.length === 0) break;
+
+      // Strip leading UTF-8 BOM (0xEF 0xBB 0xBF) before checking Content-Length or NDJSON
+      if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+        buffer = buffer.subarray(3);
+        continue;
+      }
+
+      const peek = buffer.subarray(0, Math.min(32, buffer.length)).toString('ascii');
+      if (/^content-length:/i.test(peek)) {
+        const crlfSep = buffer.indexOf('\r\n\r\n');
+        const lfSep = buffer.indexOf('\n\n');
+        let sepIdx = -1;
+        let sepLen = 0;
+        if (crlfSep !== -1 && (lfSep === -1 || crlfSep < lfSep)) {
+          sepIdx = crlfSep;
+          sepLen = 4;
+        } else if (lfSep !== -1) {
+          sepIdx = lfSep;
+          sepLen = 2;
+        }
+        if (sepIdx === -1) {
+          if (buffer.length > 4096) {
+            buffer = Buffer.alloc(0);
+            enqueueFrameError(-32600, 'Invalid Request: oversized Content-Length header.', true);
+          }
+          break;
+        }
+
+        const headerBlock = buffer.subarray(0, sepIdx).toString('ascii');
+        const lenMatch = headerBlock.match(/content-length:\s*(\d+)/i);
+        const contentLength = lenMatch ? Number.parseInt(lenMatch[1], 10) : -1;
+        if (!Number.isFinite(contentLength) || contentLength <= 0) {
+          buffer = buffer.subarray(sepIdx + sepLen);
+          enqueueFrameError(-32700, 'Parse error: invalid Content-Length.', true);
+          continue;
+        }
+        if (contentLength > maxFrameBytes) {
+          buffer = Buffer.alloc(0);
+          enqueueFrameError(-32600, `Invalid Request: frame exceeds ${maxFrameBytes} byte limit.`, true);
+          break;
+        }
+        const bodyStart = sepIdx + sepLen;
+        if (buffer.length < bodyStart + contentLength) break;
+
+        const bodyText = buffer.subarray(bodyStart, bodyStart + contentLength).toString('utf8');
+        buffer = buffer.subarray(bodyStart + contentLength);
+        enqueuePayload(bodyText, true);
+        continue;
+      }
+
+      const nlIdx = buffer.indexOf(0x0a);
+      if (nlIdx === -1) {
+        if (buffer.length > maxFrameBytes) {
+          buffer = Buffer.alloc(0);
+          discardingOversizedLine = true;
+        }
+        break;
+      }
+      if (nlIdx > maxFrameBytes) {
+        buffer = buffer.subarray(nlIdx + 1);
+        enqueueFrameError(-32600, `Invalid Request: line exceeds ${maxFrameBytes} byte limit.`, false);
+        continue;
+      }
+      const lineText = buffer.subarray(0, nlIdx).toString('utf8').replace(/\r$/, '');
+      buffer = buffer.subarray(nlIdx + 1);
+      enqueuePayload(lineText, false);
+    }
+  };
+
+  return new Promise((resolve, reject) => {
+    input.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      if (discardingOversizedLine) {
+        const nl = buf.indexOf(0x0a);
+        if (nl === -1) return;
+        discardingOversizedLine = false;
+        enqueueFrameError(-32600, `Invalid Request: line exceeds ${maxFrameBytes} byte limit.`, false);
+        buffer = buf.subarray(nl + 1);
+        drainBuffer();
+        return;
+      }
+      buffer = Buffer.concat([buffer, buf]);
+      drainBuffer();
+    });
+
+    input.on('end', () => {
+      if (discardingOversizedLine) {
+        discardingOversizedLine = false;
+        enqueueFrameError(-32600, `Invalid Request: line exceeds ${maxFrameBytes} byte limit.`, false);
+      } else if (buffer.length > 0) {
+        const trailing = buffer.toString('utf8');
+        buffer = Buffer.alloc(0);
+        enqueuePayload(trailing, false);
+      }
+      queue
+        .finally(() => {
+          if (activeStore) {
+            activeStore.close();
+            activeStore = null;
+          }
+        })
+        .then(() => resolve(0), reject);
+    });
+
+    input.on('error', reject);
+    if (typeof input.resume === 'function') input.resume();
   });
 }

@@ -149,6 +149,21 @@ function collectCandidateThreads(options, scrubStats, redactEmails, errors) {
 export function previewLocalArchive(options = {}) {
   const t0 = performance.now();
   const policy = options.policy || loadPolicy(options.dataDir);
+  if (policy.policyCorrupt) {
+    return {
+      durationMs: Number((performance.now() - t0).toFixed(1)),
+      consentGranted: false,
+      allowedSources: [],
+      requiresSourceFlag: false,
+      policyCorrupt: true,
+      message: 'policy.json contains invalid JSON; failing closed with zero files scanned until policy.json is fixed.',
+      totalFound: 0,
+      wouldIndex: 0,
+      wouldSkip: 0,
+      items: [],
+      errors: [{ source: 'policy', path: 'policy.json', error: 'Corrupt policy.json (fail-closed)' }],
+    };
+  }
   const scrubStats = createScrubStats();
   const errors = [];
   const requestedSources = Array.isArray(options.sources) && options.sources.length ? options.sources : [];
@@ -218,6 +233,23 @@ export function previewLocalArchive(options = {}) {
 export async function syncLocalArchive(store, options = {}) {
   const t0 = performance.now();
   const policy = options.policy || (options.dataDir ? loadPolicy(options.dataDir) : createDefaultPolicy());
+  if (policy.policyCorrupt) {
+    return {
+      mode: 'local',
+      consentRequired: true,
+      policyCorrupt: true,
+      message: 'Refusing to sync: policy.json contains invalid JSON (fail-closed). Fix policy.json syntax first.',
+      durationMs: Number((performance.now() - t0).toFixed(1)),
+      indexedThreads: 0,
+      skippedUnchanged: 0,
+      skippedByPolicy: 0,
+      totalChapters: 0,
+      newlyRescuedDeleted: 0,
+      secretsScrubbed: 0,
+      scrubByType: {},
+      errors: [{ source: 'policy', path: 'policy.json', error: 'Corrupt policy.json (fail-closed)' }],
+    };
+  }
   const isExplicitImport = Boolean(options.importPath);
 
   // Enforce default-deny consent gate on local auto-discovery scans

@@ -108,6 +108,17 @@ export function getPolicyPath(dataDir = null) {
   return path.join(root, 'policy.json');
 }
 
+export function createFailClosedPolicy() {
+  return {
+    ...createDefaultPolicy(),
+    consentGranted: false,
+    allowedSources: [],
+    mcpAccess: 'disabled',
+    mcpAllowSync: false,
+    policyCorrupt: true,
+  };
+}
+
 export function loadPolicy(dataDir = null) {
   const p = getPolicyPath(dataDir);
   let st;
@@ -122,8 +133,11 @@ export function loadPolicy(dataDir = null) {
   }
   try {
     return sanitizePolicy(JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')));
-  } catch {
-    return createDefaultPolicy();
+  } catch (err) {
+    process.stderr.write(
+      `[threaddrift] Warning: failed to parse ${p} (${err?.message || 'invalid JSON'}); failing closed (mcpAccess="disabled", zero sources allowed).\n`,
+    );
+    return createFailClosedPolicy();
   }
 }
 
