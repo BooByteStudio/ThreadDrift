@@ -9,7 +9,7 @@ function checkNodeVersion() {
   const [maj, min] = String(process.versions.node || '0.0.0').split('.').map((n) => Number(n) || 0);
   if (maj < 22 || (maj === 22 && min < 13)) {
     console.error(`threaddrift requires Node.js 22.13+ for unflagged built-in node:sqlite FTS5 (detected v${process.versions.node}).`);
-    process.exit(1);
+    process.exit(2);
   }
 }
 
@@ -27,6 +27,41 @@ function suppressSqliteExperimentalWarning() {
 
 checkNodeVersion();
 suppressSqliteExperimentalWarning();
+
+if (
+  Object.prototype.hasOwnProperty.call(process.env, 'NO_COLOR') &&
+  Object.prototype.hasOwnProperty.call(process.env, 'FORCE_COLOR')
+) {
+  delete process.env.FORCE_COLOR;
+}
+
+process.stdout.on('error', (err) => {
+  if (err && (err.code === 'EPIPE' || err.code === 'EOF')) {
+    process.exit(0);
+  }
+  throw err;
+});
+
+class CliUsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'CliUsageError';
+    this.exitCode = 2;
+  }
+}
+
+function shouldUseStdoutColor({
+  noColor = false,
+  json = false,
+  env = process.env,
+  isTTY = Boolean(process.stdout && process.stdout.isTTY),
+} = {}) {
+  if (noColor || json) return false;
+  if (env && Object.prototype.hasOwnProperty.call(env, 'NO_COLOR')) return false;
+  if (env && String(env.TERM || '').toLowerCase() === 'dumb') return false;
+  if (env && String(env.FORCE_COLOR || '') === '0') return false;
+  return Boolean(isTTY);
+}
 
 // Dynamic imports run strictly AFTER version check + SQLite ExperimentalWarning suppression
 const [
@@ -73,6 +108,7 @@ function parseArgs(argv) {
     mcp: false,
     json: false,
     force: false,
+    noColor: false,
     help: false,
     version: false,
     dataDir: null,
@@ -97,39 +133,58 @@ function parseArgs(argv) {
   };
 
   const nextVal = (flag, idx) => {
-    if (idx + 1 >= argv.length || argv[idx + 1].startsWith('--')) {
-      throw new Error(`Flag ${flag} requires a value.`);
+    if (idx + 1 >= argv.length) {
+      throw new CliUsageError(`Flag ${flag} requires a value.`);
     }
-    return argv[idx + 1];
+    const next = argv[idx + 1];
+    if (next.startsWith('--') || next === '-h' || next === '-v') {
+      throw new CliUsageError(`Flag ${flag} requires a value.`);
+    }
+    return next;
   };
 
   let endOfFlags = false;
   for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i];
+    const rawArg = argv[i];
     if (endOfFlags) {
-      if (!opts.command) opts.command = a;
-      else opts.positional.push(a);
+      if (!opts.command) opts.command = rawArg;
+      else opts.positional.push(rawArg);
       continue;
     }
-    if (a === '--') {
+    if (rawArg === '--') {
       endOfFlags = true;
       continue;
     }
-    if (a === '-h' || a === '--help') { opts.help = true; continue; }
-    if (a === '-v' || a === '--version') { opts.version = true; continue; }
-    if (a === '--demo') { opts.demo = true; continue; }
-    if (a === '--doctor') { opts.doctor = true; continue; }
-    if (a === '--mcp') { opts.mcp = true; continue; }
-    if (a === '--json') { opts.json = true; continue; }
-    if (a === '--force') { opts.force = true; continue; }
-    if (a === '--allow-remote-llm') { opts.allowRemoteLlm = true; continue; }
-    if (a === '--allow-mcp-sync') { opts.allowMcpSync = true; continue; }
-    if (a === '--deny-mcp-sync') { opts.allowMcpSync = false; continue; }
-    if (a === '--redact-emails') { opts.redactEmails = true; continue; }
-    if (a === '--keep-emails') { opts.redactEmails = false; continue; }
+    if (rawArg === '-h' || rawArg === '--help') { opts.help = true; continue; }
+    if (rawArg === '-v' || rawArg === '--version') { opts.version = true; continue; }
+    if (rawArg === '--demo') { opts.demo = true; continue; }
+    if (rawArg === '--doctor') { opts.doctor = true; continue; }
+    if (rawArg === '--mcp') { opts.mcp = true; continue; }
+    if (rawArg === '--json') { opts.json = true; continue; }
+    if (rawArg === '--force') { opts.force = true; continue; }
+    if (rawArg === '--no-color') { opts.noColor = true; continue; }
+    if (rawArg === '--allow-remote-llm') { opts.allowRemoteLlm = true; continue; }
+    if (rawArg === '--allow-mcp-sync') { opts.allowMcpSync = true; continue; }
+    if (rawArg === '--deny-mcp-sync') { opts.allowMcpSync = false; continue; }
+    if (rawArg === '--redact-emails') { opts.redactEmails = true; continue; }
+    if (rawArg === '--keep-emails') { opts.redactEmails = false; continue; }
+
+    let a = rawArg;
+    let inlineVal = null;
+    if (rawArg.startsWith('--') && rawArg.includes('=')) {
+      const eqIdx = rawArg.indexOf('=');
+      const candidateFlag = rawArg.slice(0, eqIdx);
+      if (VALUE_FLAGS.has(candidateFlag)) {
+        a = candidateFlag;
+        inlineVal = rawArg.slice(eqIdx + 1);
+      }
+    }
+
     if (VALUE_FLAGS.has(a)) {
-      const val = nextVal(a, i);
-      i += 1;
+      const val = inlineVal !== null ? inlineVal : nextVal(a, i);
+      if (inlineVal === null) {
+        i += 1;
+      }
       if (a === '--data-dir') opts.dataDir = val;
       else if (a === '--sources') opts.sources.push(...val.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
       else if (a === '--source') { const v = val.trim().toLowerCase(); opts.sourceFilter = v; opts.sources.push(v); }
@@ -147,18 +202,18 @@ function parseArgs(argv) {
       else if (a === '--llm-model') opts.llmModel = val;
       else if (a === '--limit') {
         const n = Number(val);
-        if (!Number.isInteger(n) || n < 1 || n > 50) throw new Error('--limit must be an integer between 1 and 50.');
+        if (!Number.isInteger(n) || n < 1 || n > 50) throw new CliUsageError('--limit must be an integer between 1 and 50.');
         opts.limit = n;
       }
       continue;
     }
-    if (a.startsWith('-')) {
-      throw new Error(`Unknown flag: ${a} (use "--" before queries starting with "-")`);
+    if (rawArg.startsWith('-')) {
+      throw new CliUsageError(`Unknown flag: ${rawArg} (use "--" before queries starting with "-")`);
     }
     if (!opts.command) {
-      opts.command = a;
+      opts.command = rawArg;
     } else {
-      opts.positional.push(a);
+      opts.positional.push(rawArg);
     }
   }
   return opts;
@@ -167,7 +222,7 @@ function parseArgs(argv) {
 function validateSourceNames(list) {
   const invalid = list.filter((s) => !VALID_SOURCES.includes(s));
   if (invalid.length) {
-    throw new Error(`Invalid source(s): ${invalid.join(', ')}. Valid: ${VALID_SOURCES.join(', ')}`);
+    throw new CliUsageError(`Invalid source(s): ${invalid.join(', ')}. Valid: ${VALID_SOURCES.join(', ')}`);
   }
 }
 
@@ -214,6 +269,7 @@ function printHelp() {
   console.log('  --data-dir <dir>              Custom archive & policy directory (default: ~/.threaddrift)');
   console.log('  --llm-url <url>               Optional localhost OpenAI-compatible URL for Tier-2 chapter title polish');
   console.log('  --json                        Emit machine-readable JSON output');
+  console.log('  --no-color                    Disable ANSI color codes on interactive TTY stdout (NO_COLOR is also respected)');
   console.log('  --version, -v                 Print version');
   console.log('  --help, -h                    Print help');
   console.log('');
@@ -407,9 +463,12 @@ function runDoctor(opts, syncOptions) {
     return;
   }
 
+  const useColor = shouldUseStdoutColor({ noColor: opts.noColor, json: opts.json });
   console.log(`BooByte ThreadDrift Doctor v${THREADDRIFT_VERSION} (read-only diagnostics, 0 bytes written)`);
   for (const c of checks) {
-    console.log(`  [${c.ok ? 'PASS' : 'FAIL'}] ${c.id.padEnd(24)} ${c.detail}`);
+    const rawTag = `[${c.ok ? 'PASS' : 'FAIL'}]`;
+    const tag = useColor ? (c.ok ? `\x1b[32m${rawTag}\x1b[0m` : `\x1b[31m${rawTag}\x1b[0m`) : rawTag;
+    console.log(`  ${tag} ${c.id.padEnd(24)} ${c.detail}`);
   }
   console.log(`Verdict: ${allOk ? 'HEALTHY' : 'ISSUES DETECTED'}`);
 }
@@ -435,6 +494,20 @@ async function main() {
     opts.excludeProject.length > 0 ||
     opts.excludeTitle.length > 0,
   );
+
+  // Reject conflicting mode combinations cleanly with exit 2 instead of silently running the wrong mode
+  if (opts.mcp) {
+    if (opts.doctor || opts.command || opts.importPath || opts.json || hasPolicyFlags) {
+      throw new CliUsageError('Cannot combine --mcp with subcommands, --doctor, --import, --json, or policy mutation flags.');
+    }
+  }
+  if ((opts.doctor || opts.command === 'doctor') && (opts.demo || (opts.command && opts.command !== 'doctor') || opts.importPath || hasPolicyFlags)) {
+    throw new CliUsageError('Cannot combine doctor / --doctor with --demo, --import, policy flags, or other subcommands.');
+  }
+  if (opts.demo && !opts.mcp && (opts.command || opts.importPath || hasPolicyFlags)) {
+    throw new CliUsageError('Cannot combine --demo with subcommands, --import, or policy mutation flags.');
+  }
+
   if (!opts.command && !opts.mcp && !opts.demo && !opts.doctor && !opts.importPath && hasPolicyFlags) {
     opts.command = 'policy';
   }
@@ -508,8 +581,7 @@ async function main() {
   if (opts.command === 'allow') {
     const requested = [...opts.sources, ...opts.positional.map((s) => s.toLowerCase())].filter(Boolean);
     if (!requested.length) {
-      console.error(`Usage: threaddrift allow --source <${VALID_SOURCES.join('|')}>`);
-      process.exit(1);
+      throw new CliUsageError(`Usage: threaddrift allow --source <${VALID_SOURCES.join('|')}>`);
     }
     validateSourceNames(requested);
     const pol = loadPolicy(opts.dataDir);
@@ -531,8 +603,7 @@ async function main() {
   if (opts.command === 'revoke') {
     const requested = [...opts.sources, ...opts.positional.map((s) => s.toLowerCase())].filter(Boolean);
     if (!requested.length) {
-      console.error(`Usage: threaddrift revoke --source <${VALID_SOURCES.join('|')}>`);
-      process.exit(1);
+      throw new CliUsageError(`Usage: threaddrift revoke --source <${VALID_SOURCES.join('|')}>`);
     }
     validateSourceNames(requested);
     const pol = loadPolicy(opts.dataDir);
@@ -565,8 +636,7 @@ async function main() {
   if (opts.command === 'forget') {
     const target = opts.positional.join(' ').trim();
     if (!target) {
-      console.error('Usage: threaddrift forget <session-id>');
-      process.exit(1);
+      throw new CliUsageError('Usage: threaddrift forget <session-id>');
     }
     const pol = loadPolicy(opts.dataDir);
     const dbPath = getArchiveDbPath(opts.dataDir);
@@ -596,8 +666,7 @@ async function main() {
     let tightenedExclusions = false;
     if (opts.mcpAccess) {
       if (!VALID_MCP_ACCESS_MODES.includes(opts.mcpAccess)) {
-        console.error(`Invalid --mcp-access "${opts.mcpAccess}". Valid: ${VALID_MCP_ACCESS_MODES.join(', ')}`);
-        process.exit(1);
+        throw new CliUsageError(`Invalid --mcp-access "${opts.mcpAccess}". Valid: ${VALID_MCP_ACCESS_MODES.join(', ')}`);
       }
       pol.mcpAccess = opts.mcpAccess;
       mutated = true;
@@ -742,6 +811,29 @@ async function main() {
     return;
   }
 
+  const KNOWN_READ_COMMANDS = new Set(['search', 'chapters', 'excerpt']);
+  if (!KNOWN_READ_COMMANDS.has(opts.command)) {
+    throw new CliUsageError(`Unknown command: ${opts.command} (run "threaddrift --help" for usage)`);
+  }
+
+  // Validate read-command CLI arguments BEFORE checking/opening archive.db so usage errors exit 2 cleanly
+  if (opts.command === 'search') {
+    if (opts.sourceFilter) validateSourceNames([opts.sourceFilter]);
+    if (!opts.positional.join(' ').trim()) {
+      throw new CliUsageError('Usage: threaddrift search [--] "<query>"');
+    }
+  } else if (opts.command === 'chapters') {
+    if (!opts.positional.join(' ').trim()) {
+      throw new CliUsageError('Usage: threaddrift chapters <session-id-or-title>');
+    }
+  } else if (opts.command === 'excerpt') {
+    const session = opts.positional[0];
+    const chNum = Number(opts.positional[1]);
+    if (!session || !Number.isInteger(chNum) || chNum < 1) {
+      throw new CliUsageError('Usage: threaddrift excerpt <session-id> <chapter-number>');
+    }
+  }
+
   const dbPath = getArchiveDbPath(opts.dataDir);
   if (!fs.existsSync(dbPath)) {
     console.error(`No local archive exists yet at ${dbPath}. Run "threaddrift allow --source <name>" and "threaddrift sync" first (or try "threaddrift --demo").`);
@@ -751,12 +843,7 @@ async function main() {
   const store = openArchiveStore({ dataDir: opts.dataDir });
   try {
     if (opts.command === 'search') {
-      if (opts.sourceFilter) validateSourceNames([opts.sourceFilter]);
       const q = opts.positional.join(' ').trim();
-      if (!q) {
-        console.error('Usage: threaddrift search [--] "<query>"');
-        process.exit(1);
-      }
       const res = store.searchChapters(q, { source: opts.sourceFilter, limit: opts.limit });
       if (opts.json) {
         console.log(JSON.stringify({ ok: true, ...res }, null, 2));
@@ -775,10 +862,6 @@ async function main() {
 
     if (opts.command === 'chapters') {
       const target = opts.positional.join(' ').trim();
-      if (!target) {
-        console.error('Usage: threaddrift chapters <session-id-or-title>');
-        process.exit(1);
-      }
       const res = store.getThreadChapters(target);
       if (!res) {
         console.error(`No archived thread matched "${target}". Run "threaddrift status" to list archived threads.`);
@@ -800,10 +883,6 @@ async function main() {
     if (opts.command === 'excerpt') {
       const session = opts.positional[0];
       const chNum = Number(opts.positional[1]);
-      if (!session || !Number.isInteger(chNum) || chNum < 1) {
-        console.error('Usage: threaddrift excerpt <session-id> <chapter-number>');
-        process.exit(1);
-      }
       const res = store.getChapterExcerpt(session, chNum);
       if (!res) {
         console.error(`No chapter ${chNum} found for "${session}".`);
@@ -821,16 +900,13 @@ async function main() {
       }
       return;
     }
-
-    console.error(`Unknown command: ${opts.command}`);
-    printHelp();
-    process.exit(1);
   } finally {
     store.close();
   }
 }
 
 main().catch((err) => {
-  console.error(`threaddrift failed: ${err?.message || err}`);
-  process.exit(1);
+  const code = err && Number.isInteger(err.exitCode) ? err.exitCode : 1;
+  console.error(`threaddrift error: ${err?.message || err}`);
+  process.exit(code);
 });

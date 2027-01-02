@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1123,6 +1124,108 @@ test('greybeard regression: corrupt policy.json fails CLOSED (even with imported
   }
 });
 
+test('Wave 4 strict Unix CLI discipline (--version/-v, --help/-h, exit 2 unknown/conflicting flags, NO_COLOR/pipe, EPIPE) and bounded LLM response cap', async () => {
+  const tmp = makeTempDir();
+  try {
+    const dataDir = path.join(tmp, 'data');
+
+    // 1. --version / -v / --help / -h exit 0 cleanly on stdout with 0 stderr bytes and 0 ANSI codes
+    for (const flag of ['--version', '-v', '--help', '-h']) {
+      const res = spawnSync(process.execPath, [BIN_PATH, flag], { encoding: 'utf8' });
+      assert.equal(res.status, 0, `Expected ${flag} to exit 0`);
+      assert.equal(res.stderr, '', `Expected 0 stderr bytes on ${flag}`);
+      assert.ok(res.stdout.trim().length > 0);
+      assert.equal(/\x1b\[/.test(res.stdout), false, `Expected 0 ANSI codes on ${flag}`);
+    }
+
+    // 2. Unknown flags, missing values, unknown subcommands, and conflicting mode flags exit 2 on stderr with 0 stdout bytes
+    for (const badArgv of [
+      ['--unknown-flag'],
+      ['-z'],
+      ['--limit'],
+      ['--limit=999'],
+      ['--source', '-v'],
+      ['bogus-subcommand'],
+      ['allow'],
+      ['revoke'],
+      ['forget'],
+      ['search'],
+      ['chapters'],
+      ['excerpt', 'sess-only'],
+      ['policy', '--mcp-access', 'bogus-mode', '--data-dir', dataDir],
+      ['--mcp', '--doctor'],
+      ['--mcp', 'status'],
+      ['--doctor', '--demo'],
+      ['--demo', 'sync'],
+    ]) {
+      const bad = spawnSync(process.execPath, [BIN_PATH, ...badArgv], { encoding: 'utf8' });
+      assert.equal(bad.status, 2, `Expected exit 2 for argv=${JSON.stringify(badArgv)}, got ${bad.status} (stderr=${bad.stderr})`);
+      assert.equal(bad.stdout, '', `Expected 0 stdout bytes on error for argv=${JSON.stringify(badArgv)}`);
+      assert.ok(bad.stderr.trim().length > 0, `Expected stderr message for argv=${JSON.stringify(badArgv)}`);
+    }
+
+    // 3. NO_COLOR=1, --no-color, and non-TTY piped stdout emit 0 ANSI escape codes
+    for (const runArgs of [
+      [['doctor', '--data-dir', dataDir], { NO_COLOR: '1', FORCE_COLOR: '3' }],
+      [['doctor', '--no-color', '--data-dir', dataDir], {}],
+      [['--demo'], { NO_COLOR: '1' }],
+    ]) {
+      const res = spawnSync(process.execPath, [BIN_PATH, ...runArgs[0]], {
+        encoding: 'utf8',
+        env: { ...process.env, ...runArgs[1] },
+      });
+      assert.equal(res.status, 0);
+      assert.equal(res.stderr, '');
+      assert.equal(/\x1b\[/.test(res.stdout), false, `Unexpected ANSI code in output for ${JSON.stringify(runArgs[0])}`);
+    }
+
+    // 4. Early-closed pipe (EPIPE) exits 0 cleanly with 0 stderr bytes
+    const epipeProbe = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        [
+          "import { spawn } from 'node:child_process';",
+          `const child = spawn(process.execPath, [${JSON.stringify(BIN_PATH)}, '--help'], { stdio: ['ignore', 'pipe', 'pipe'] });`,
+          "let err = '';",
+          "child.stderr.on('data', (c) => { err += c.toString('utf8'); });",
+          "child.stdout.once('data', () => { child.stdout.destroy(); });",
+          "child.on('close', (code) => { if (err || (code !== 0 && code !== null)) { console.error(err || ('code=' + code)); process.exit(1); } });",
+        ].join(' '),
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(epipeProbe.status, 0, `EPIPE probe failed: ${epipeProbe.stderr}`);
+
+    // 5. Bounded LLM response reader aborts oversized loopback responses cleanly and preserves Tier-1 title
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'X'.repeat(8192) } }] }));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const { port } = srv.address();
+    try {
+      const sampleChapters = [
+        {
+          title: 'Original Tier1 Title',
+          keywords: ['sqlite', 'fts5'],
+          topPaths: ['archive-store.mjs'],
+          startPrompt: 'Optimize SQLite FTS5 BM25 query',
+        },
+      ];
+      const out = await polishChapterTitlesWithLocalLlm(sampleChapters, {
+        llmUrl: `http://127.0.0.1:${port}/v1`,
+        maxResponseBytes: 1024,
+      });
+      assert.equal(out[0].title, 'Original Tier1 Title');
+    } finally {
+      await new Promise((r) => srv.close(r));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('repository hygiene: 0 dependencies, >=22.13.0 engine, LF CLI with pre-import version guard, server.json parity, and 0 dashes', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const srv = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'server.json'), 'utf8'));
@@ -1152,8 +1255,11 @@ test('repository hygiene: 0 dependencies, >=22.13.0 engine, LF CLI with pre-impo
   walk(REPO_ROOT);
 
   for (const full of allTextFiles) {
-    const rel = path.relative(REPO_ROOT, full);
+    const rel = path.relative(REPO_ROOT, full).replace(/\\/g, '/');
     const text = fs.readFileSync(full, 'utf8');
     assert.equal(/[\u2013\u2014]/.test(text), false, `Found em/en dash in ${rel}`);
+    if (rel !== 'test/threaddrift.test.mjs') {
+      assert.equal(/\b(?:seamless|seamlessly|effortless|effortlessly)\b/i.test(text), false, `Found AI-slop word in ${rel}`);
+    }
   }
 });

@@ -303,7 +303,43 @@ export function isLoopbackUrl(rawUrl) {
   }
 }
 
-export async function polishChapterTitlesWithLocalLlm(chapters, { llmUrl, model = 'local', allowRemote = false, timeoutMs = 4000 } = {}) {
+export const MAX_LLM_RESPONSE_BYTES = 64 * 1024;
+
+async function readBoundedResponseJson(res, maxBytes, controller) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const raw = await res.text();
+    if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
+      throw new Error('Local LLM response exceeded safety cap.');
+    }
+    return JSON.parse(raw);
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          controller.abort();
+          throw new Error('Local LLM response exceeded safety cap.');
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+export async function polishChapterTitlesWithLocalLlm(chapters, { llmUrl, model = 'local', allowRemote = false, timeoutMs = 4000, maxResponseBytes = MAX_LLM_RESPONSE_BYTES } = {}) {
   if (!llmUrl) return chapters;
   if (!allowRemote && !isLoopbackUrl(llmUrl)) {
     throw new Error('Refusing non-loopback --llm-url by default (pass --allow-remote-llm to override).');
@@ -328,7 +364,7 @@ export async function polishChapterTitlesWithLocalLlm(chapters, { llmUrl, model 
         signal: controller.signal,
       });
       if (res.ok) {
-        const json = await res.json();
+        const json = await readBoundedResponseJson(res, maxResponseBytes, controller);
         const text = String(json?.choices?.[0]?.message?.content || '').replace(/[\r\n"'\u2013\u2014]+/g, ' ').trim();
         if (text && text.length >= 4 && text.length <= 72) {
           ch.title = text;
