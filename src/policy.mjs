@@ -110,9 +110,18 @@ export function getPolicyPath(dataDir = null) {
 
 export function loadPolicy(dataDir = null) {
   const p = getPolicyPath(dataDir);
-  if (!fs.existsSync(p)) return createDefaultPolicy();
+  let st;
   try {
-    return sanitizePolicy(JSON.parse(fs.readFileSync(p, 'utf8')));
+    st = fs.lstatSync(p);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return createDefaultPolicy();
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing symlinked policy.json: ${p}`);
+  }
+  try {
+    return sanitizePolicy(JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')));
   } catch {
     return createDefaultPolicy();
   }
@@ -122,13 +131,31 @@ export function savePolicy(policy, dataDir = null) {
   const p = getPolicyPath(dataDir);
   const root = path.dirname(p);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  try {
+    const existing = fs.lstatSync(p);
+    if (existing.isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlinked policy.json: ${p}`);
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
   const clean = sanitizePolicy({ ...policy, updatedAt: new Date().toISOString() });
-  fs.writeFileSync(p, `${JSON.stringify(clean, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  if (process.platform !== 'win32') {
+  const tmpPath = `${p}.${process.pid}.${Date.now()}.tmp`;
+  const payload = `${JSON.stringify(clean, null, 2)}\n`;
+  try {
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(root, 0o700);
+        fs.chmodSync(tmpPath, 0o600);
+      } catch {}
+    }
+    fs.renameSync(tmpPath, p);
+  } catch (err) {
     try {
-      fs.chmodSync(root, 0o700);
-      fs.chmodSync(p, 0o600);
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {}
+    throw err;
   }
   return clean;
 }
