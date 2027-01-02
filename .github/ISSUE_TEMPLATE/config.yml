@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private Security & Privacy Disclosure
+    url: https://github.com/BooByteStudio/ThreadDrift/blob/main/SECURITY.md
+    about: Please report security or redaction vulnerabilities privately to support@boobyte.com.
+  - name: BooByte Local MCP Suite Overview
+    url: https://boobyte.com/mcp
+    about: Explore ThreadDrift and BooByte's zero-telemetry local MCP tools.

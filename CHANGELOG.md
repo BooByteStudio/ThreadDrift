@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Added `threaddrift doctor` / `threaddrift --doctor` (`--json` supported): zero-risk read-only diagnostic check verifying Node.js `>=22.13.0`, in-memory `node:sqlite` FTS5 BM25, `OTP_LEAK_COUNT=0` scrubber canary redaction, `policy.json` consent ceiling, `archive.db` read-only `PRAGMA quick_check` integrity, local source discovery, and 4-tool read-only MCP contract (writes `0` bytes to disk).
+- Hardened malformed-JSONL, UTF-8 BOM, NUL-byte, truncated-line, and `null`/primitive JSON record resilience across `parseClaudeCodeFile`, `parseAntigravityFile`, `parseOpenCodeDb`, `parseCursorDb`, `parseLmStudioFile`, and `parseExportConversationsFile`.
+- Added `CONTRIBUTING.md` (*"How to Fork & Add a Coding-Agent Log Adapter"* for Aider, Cline, Roo Code, Zed, Windsurf, Goose, and Continue.dev), `.github/ISSUE_TEMPLATE/`, and `.github/PULL_REQUEST_TEMPLATE.md`.
+
 ## [1.0.1] - 2026-12-30
 
 - Fixed MCP `threads_search` query pre-scrub bug (`scrubText()` returns a string, not `{ text }`) so search returns ranked hits again while scrubbing secret queries before FTS5 execution.

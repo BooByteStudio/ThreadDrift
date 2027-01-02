@@ -155,7 +155,7 @@ function extractTextFromContentField(content) {
 // 1. Claude Code (~/.claude/projects/<slug>/<session-id>.jsonl)
 export function parseClaudeCodeFile(filePath, { stats = null, redactEmails = true } = {}) {
   const stat = assertSafeReadableFile(filePath);
-  const raw = fs.readFileSync(filePath, 'utf8');
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').replace(/\0/g, '');
   const lines = raw.split(/\r?\n/).filter(Boolean);
   const baseId = path.basename(filePath, '.jsonl');
 
@@ -168,6 +168,7 @@ export function parseClaudeCodeFile(filePath, { stats = null, redactEmails = tru
   for (const line of lines) {
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
     if (obj.sessionId && typeof obj.sessionId === 'string') sessionId = obj.sessionId;
     if (obj.cwd && !cwd) cwd = String(obj.cwd);
     if (obj.type === 'summary' && typeof obj.summary === 'string' && !title) {
@@ -180,7 +181,7 @@ export function parseClaudeCodeFile(filePath, { stats = null, redactEmails = tru
     const content = obj.message?.content ?? obj.content;
     if (!content) continue;
     const extracted = extractTextFromContentField(content);
-    const ts = obj.timestamp ? Date.parse(obj.timestamp) : 0;
+    const ts = parseTimestampMs(obj.timestamp);
 
     if (role === 'user') {
       const cleaned = stripPlatformBoilerplate(scrubText(extracted.text, { stats, redactEmails })).trim();
@@ -189,7 +190,7 @@ export function parseClaudeCodeFile(filePath, { stats = null, redactEmails = tru
       if (!title) title = cleaned.replace(/\s+/g, ' ').slice(0, 90);
       current = {
         ts,
-        iso: obj.timestamp || '',
+        iso: ts ? new Date(ts).toISOString() : '',
         userText: cleaned,
         assistantParts: [],
         paths: new Set(extracted.paths),
@@ -228,7 +229,7 @@ export function parseClaudeCodeFile(filePath, { stats = null, redactEmails = tru
 // 2. Antigravity (~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl)
 export function parseAntigravityFile(filePath, { stats = null, redactEmails = true, titleHint = '' } = {}) {
   const stat = assertSafeReadableFile(filePath);
-  const raw = fs.readFileSync(filePath, 'utf8');
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').replace(/\0/g, '');
   const lines = raw.split(/\r?\n/).filter(Boolean);
 
   const parts = filePath.split(/[\\/]/);
@@ -241,13 +242,15 @@ export function parseAntigravityFile(filePath, { stats = null, redactEmails = tr
   for (const line of lines) {
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
     if (obj.source === 'USER_EXPLICIT' && obj.type === 'USER_INPUT') {
       if (current) rawTurns.push(current);
       const userRaw = typeof obj.content === 'string' ? obj.content : JSON.stringify(obj.content || '');
       const cleanUser = stripPlatformBoilerplate(scrubText(userRaw, { stats, redactEmails })).trim();
+      const ts = parseTimestampMs(obj.created_at);
       current = {
-        ts: obj.created_at ? Date.parse(obj.created_at) : 0,
-        iso: obj.created_at || '',
+        ts,
+        iso: ts ? new Date(ts).toISOString() : '',
         userText: cleanUser,
         assistantParts: [],
         paths: new Set(extractFileStems(cleanUser)),
@@ -260,6 +263,7 @@ export function parseAntigravityFile(filePath, { stats = null, redactEmails = tr
       }
       if (Array.isArray(obj.tool_calls)) {
         for (const tc of obj.tool_calls) {
+          if (!tc || typeof tc !== 'object') continue;
           const argStr = typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args || '');
           for (const p of extractFileStems(argStr)) current.paths.add(p);
         }
@@ -336,6 +340,7 @@ export function parseOpenCodeDb(dbPath, { stats = null, redactEmails = true, onl
       for (const m of msgs) {
         let md = {};
         try { md = JSON.parse(m.data || '{}'); } catch {}
+        if (!md || typeof md !== 'object' || Array.isArray(md)) md = {};
         const role = m.type || md.role || '';
         const mParts = partsByMsg.get(m.id) || [];
 
@@ -425,20 +430,29 @@ export function parseCursorDb(dbPath, { stats = null, redactEmails = true } = {}
       for (const row of composers) {
         let comp;
         try { comp = JSON.parse(String(row.value || '{}')); } catch { continue; }
+        if (!comp || typeof comp !== 'object' || Array.isArray(comp)) continue;
         const cid = comp.composerId || row.key.replace(/^composerData:/, '');
         const headers = Array.isArray(comp.fullConversationHeadersOnly) ? comp.fullConversationHeadersOnly : [];
         const inlineConv = Array.isArray(comp.conversation) ? comp.conversation : [];
 
         const messages = [];
         if (inlineConv.length) {
-          for (const b of inlineConv) messages.push(b);
+          for (const b of inlineConv) {
+            if (b && typeof b === 'object' && !Array.isArray(b)) messages.push(b);
+          }
         } else if (headers.length) {
           for (const h of headers) {
+            if (!h || typeof h !== 'object') continue;
             const bid = h.bubbleId || h.id;
             if (!bid) continue;
             const brow = bubbleStmt.get(`bubbleId:${cid}:${bid}`);
             if (brow?.value) {
-              try { messages.push(JSON.parse(String(brow.value))); } catch {}
+              try {
+                const parsedBubble = JSON.parse(String(brow.value));
+                if (parsedBubble && typeof parsedBubble === 'object' && !Array.isArray(parsedBubble)) {
+                  messages.push(parsedBubble);
+                }
+              } catch {}
             }
           }
         }
@@ -495,7 +509,8 @@ export function parseCursorDb(dbPath, { stats = null, redactEmails = true } = {}
 export function parseLmStudioFile(filePath, { stats = null, redactEmails = true } = {}) {
   const stat = assertSafeReadableFile(filePath);
   let doc;
-  try { doc = JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch { return null; }
+  try { doc = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
 
   const rawMsgs = Array.isArray(doc.messages) ? doc.messages : [];
   if (!rawMsgs.length) return null;
@@ -503,6 +518,7 @@ export function parseLmStudioFile(filePath, { stats = null, redactEmails = true 
   const rawTurns = [];
   let current = null;
   for (const m of rawMsgs) {
+    if (!m || typeof m !== 'object') continue;
     const version = Array.isArray(m.versions) ? (m.versions[m.currentlySelected || 0] || m.versions[0]) : m;
     const role = version?.role || m.role;
     let text = '';
@@ -555,7 +571,12 @@ export function parseLmStudioFile(filePath, { stats = null, redactEmails = true 
 export function parseExportConversationsFile(filePath, { stats = null, redactEmails = true } = {}) {
   const stat = assertSafeReadableFile(filePath);
   const fileHash = hashQuick(filePath, stat);
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    throw new Error(`Invalid JSON in conversations export (${path.basename(filePath)}): ${err.message}`);
+  }
   const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.conversations) ? parsed.conversations : [parsed]);
   const out = [];
 
@@ -645,6 +666,7 @@ export function parseExportConversationsFile(filePath, { stats = null, redactEma
       const rawTurns = [];
       let current = null;
       for (const m of conv.chat_messages) {
+        if (!m || typeof m !== 'object') continue;
         const sender = m.sender || m.role;
         const rawText = typeof m.text === 'string' && m.text
           ? m.text

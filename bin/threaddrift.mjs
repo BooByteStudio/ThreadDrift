@@ -30,14 +30,18 @@ suppressSqliteExperimentalWarning();
 
 // Dynamic imports run strictly AFTER version check + SQLite ExperimentalWarning suppression
 const [
+  { DatabaseSync },
   { getArchiveDbPath, openArchiveStore },
-  { THREADDRIFT_VERSION, startStdioMcpServer },
+  { MCP_TOOLS, THREADDRIFT_VERSION, startStdioMcpServer },
   { VALID_MCP_ACCESS_MODES, VALID_SOURCES, evaluateThreadPermission, getPolicyPath, loadPolicy, savePolicy },
+  { scrubText },
   { detectAvailableLocalSources, previewLocalArchive, seedDemoArchive, syncLocalArchive },
 ] = await Promise.all([
+  import('node:sqlite'),
   import('../src/archive-store.mjs'),
   import('../src/mcp-server.mjs'),
   import('../src/policy.mjs'),
+  import('../src/scrubber.mjs'),
   import('../src/sync-engine.mjs'),
 ]);
 
@@ -65,6 +69,7 @@ function parseArgs(argv) {
     command: '',
     positional: [],
     demo: false,
+    doctor: false,
     mcp: false,
     json: false,
     force: false,
@@ -113,6 +118,7 @@ function parseArgs(argv) {
     if (a === '-h' || a === '--help') { opts.help = true; continue; }
     if (a === '-v' || a === '--version') { opts.version = true; continue; }
     if (a === '--demo') { opts.demo = true; continue; }
+    if (a === '--doctor') { opts.doctor = true; continue; }
     if (a === '--mcp') { opts.mcp = true; continue; }
     if (a === '--json') { opts.json = true; continue; }
     if (a === '--force') { opts.force = true; continue; }
@@ -184,9 +190,11 @@ function printHelp() {
   console.log('  chapters <session-or-title>   List auto-detected topic-drift chapters for a thread');
   console.log('  excerpt <session> <chapter>   Read scrubbed turns from a specific chapter number');
   console.log('  status                        Show active consent policy, indexed sources, rescued deleted threads, and scrub totals');
+  console.log('  doctor                        Zero-risk read-only diagnostic check (SQLite FTS5, scrubber, policy, archive integrity)');
   console.log('');
   console.log('Modes & Key Flags:');
   console.log('  --demo                        Run an instant offline demo (0 user files touched, 0 deps, 0 LLM calls)');
+  console.log('  --doctor                      Run zero-risk read-only diagnostic summary (writes 0 bytes to disk)');
   console.log('  --mcp                         Start zero-dep read-only stdio MCP server (respects policy.json strictly)');
   console.log('  --mcp-access <mode>           Set MCP exposure ceiling: disabled | titles-only | snippets (default) | excerpts');
   console.log('  --allow-mcp-sync              Allow MCP agents to trigger read-only sync of opted-in sources (default: denied)');
@@ -250,6 +258,153 @@ async function runDemo(opts) {
   }
 }
 
+function runDoctor(opts, syncOptions) {
+  const checks = [];
+
+  // 1. Node.js runtime check
+  checks.push({
+    id: 'node_runtime',
+    ok: true,
+    detail: `Node.js v${process.versions.node} (>= 22.13.0 verified)`,
+  });
+
+  // 2. Built-in node:sqlite + FTS5 in-memory self-check (0 disk bytes written)
+  let ftsOk = false;
+  let ftsDetail = '';
+  try {
+    const memDb = new DatabaseSync(':memory:');
+    try {
+      memDb.exec('CREATE VIRTUAL TABLE doctor_fts USING fts5(body);');
+      memDb.prepare('INSERT INTO doctor_fts(body) VALUES (?)').run('cloudflare d1 migration');
+      const row = memDb.prepare("SELECT count(*) AS n FROM doctor_fts WHERE doctor_fts MATCH 'cloudflare'").get();
+      ftsOk = Number(row?.n) === 1;
+      ftsDetail = ftsOk ? 'in-memory node:sqlite FTS5 BM25 verified (0 disk writes)' : 'unexpected FTS5 count';
+    } finally {
+      memDb.close();
+    }
+  } catch (err) {
+    ftsDetail = `FTS5 check failed: ${err?.message || String(err)}`;
+  }
+  checks.push({ id: 'sqlite_fts5', ok: ftsOk, detail: ftsDetail });
+
+  // 3. OTP & API-key scrubber self-check in RAM
+  const canaryKey = ['sk', 'live', 'DoctorCanary00000000001'].join('_');
+  const canaryOtp = '847291';
+  const scrubbedSample = scrubText(`key=${canaryKey} Verification code: ${canaryOtp}`, { redactEmails: true });
+  const scrubOk = !scrubbedSample.includes(canaryKey) && !scrubbedSample.includes(canaryOtp);
+  checks.push({
+    id: 'scrubber_otp_guard',
+    ok: scrubOk,
+    detail: scrubOk ? 'OTP_LEAK_COUNT=0 canary redaction verified' : 'scrubber canary leaked',
+  });
+
+  // 4. Privacy policy read-only inspection
+  const policyPath = getPolicyPath(opts.dataDir);
+  const policyExists = fs.existsSync(policyPath);
+  const policy = loadPolicy(opts.dataDir);
+  checks.push({
+    id: 'privacy_policy',
+    ok: true,
+    detail: `consent=${policy.consentGranted}, sources=${policy.allowedSources.length ? policy.allowedSources.join(',') : 'none (default-deny)'}, mcpAccess=${policy.mcpAccess}, mcpAllowSync=${policy.mcpAllowSync}`,
+  });
+
+  // 5. Local archive SQLite read-only quick_check (never creates archive.db if missing)
+  const dbPath = getArchiveDbPath(opts.dataDir);
+  const dbExists = fs.existsSync(dbPath);
+  let archiveInfo = {
+    path: dbPath,
+    exists: dbExists,
+    integrity: 'not_created_yet',
+    threadCount: 0,
+    chapterCount: 0,
+  };
+  let archiveOk = true;
+  if (dbExists) {
+    try {
+      const roDb = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const qc = roDb.prepare('PRAGMA quick_check').get();
+        const integrityVal = String(qc?.quick_check || 'unknown');
+        const hasThreads = roDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='threads'").get();
+        const tCount = hasThreads ? Number(roDb.prepare('SELECT count(*) AS n FROM threads').get()?.n || 0) : 0;
+        const hasChapters = roDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='chapters_meta'").get();
+        const cCount = hasChapters ? Number(roDb.prepare('SELECT count(*) AS n FROM chapters_meta').get()?.n || 0) : 0;
+        archiveOk = integrityVal.toLowerCase() === 'ok';
+        archiveInfo = {
+          path: dbPath,
+          exists: true,
+          integrity: integrityVal,
+          threadCount: tCount,
+          chapterCount: cCount,
+        };
+      } finally {
+        roDb.close();
+      }
+    } catch (err) {
+      archiveOk = false;
+      archiveInfo.integrity = `error: ${err?.message || String(err)}`;
+    }
+  }
+  checks.push({
+    id: 'archive_integrity',
+    ok: archiveOk,
+    detail: dbExists
+      ? `integrity=${archiveInfo.integrity}, threads=${archiveInfo.threadCount}, chapters=${archiveInfo.chapterCount} (read-only)`
+      : 'archive.db not created yet (default-deny preserved, 0 bytes written)',
+  });
+
+  // 6. Local source file/db metadata discovery (0 chat content read)
+  const detectedSources = detectAvailableLocalSources(syncOptions);
+  const detectedSummary = Object.entries(detectedSources)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(', ');
+  checks.push({
+    id: 'local_sources_discovery',
+    ok: true,
+    detail: `${detectedSummary} (metadata count only, 0 unconsented chats read)`,
+  });
+
+  // 7. Read-only 4-tool MCP contract check
+  const mcpToolNames = MCP_TOOLS.map((t) => t.name);
+  const mcpOk = MCP_TOOLS.length === 4 && MCP_TOOLS.every((t) => t.annotations?.readOnlyHint === true);
+  checks.push({
+    id: 'mcp_stdio_contract',
+    ok: mcpOk,
+    detail: `${MCP_TOOLS.length} read-only tools (${mcpToolNames.join(', ')})`,
+  });
+
+  const allOk = checks.every((c) => c.ok);
+  if (!allOk) process.exitCode = 1;
+
+  if (opts.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: allOk,
+          version: THREADDRIFT_VERSION,
+          zeroDiskWrites: true,
+          checks,
+          policyPath,
+          policyFileExists: policyExists,
+          policy,
+          archive: archiveInfo,
+          detectedSources,
+          mcpTools: mcpToolNames,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  console.log(`BooByte ThreadDrift Doctor v${THREADDRIFT_VERSION} (read-only diagnostics, 0 bytes written)`);
+  for (const c of checks) {
+    console.log(`  [${c.ok ? 'PASS' : 'FAIL'}] ${c.id.padEnd(24)} ${c.detail}`);
+  }
+  console.log(`Verdict: ${allOk ? 'HEALTHY' : 'ISSUES DETECTED'}`);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
@@ -271,7 +426,7 @@ async function main() {
     opts.excludeProject.length > 0 ||
     opts.excludeTitle.length > 0,
   );
-  if (!opts.command && !opts.mcp && !opts.demo && !opts.importPath && hasPolicyFlags) {
+  if (!opts.command && !opts.mcp && !opts.demo && !opts.doctor && !opts.importPath && hasPolicyFlags) {
     opts.command = 'policy';
   }
 
@@ -292,6 +447,11 @@ async function main() {
 
   if (opts.mcp) {
     await startStdioMcpServer({ dataDir: opts.dataDir, demoMode: opts.demo, syncOptions });
+    return;
+  }
+
+  if (opts.doctor || opts.command === 'doctor') {
+    runDoctor(opts, syncOptions);
     return;
   }
 

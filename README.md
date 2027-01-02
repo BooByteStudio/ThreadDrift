@@ -49,7 +49,11 @@ Watch on YouTube: [Never Lose an AI Coding Chat Again: BooByte ThreadDrift How-T
 Requires **Node.js 22.13+** (`0` npm packages installed):
 
 ```bash
+# Instant in-memory demo (0 files read on your PC, 0 external packages)
 npx -y threaddrift --demo
+
+# Zero-risk read-only environment & FTS5 diagnostic check (0 bytes written)
+npx -y threaddrift doctor
 ```
 
 Demo mode builds an in-memory archive of sample drifted threads (including a simulated deleted 30-day Claude Code thread and automatic secret redaction) and runs sub-2ms FTS5 recall queries without reading a single file on your machine.
@@ -153,6 +157,12 @@ npx -y threaddrift sync --llm-url http://127.0.0.1:11434/v1 --llm-model qwen3
 - Local SQLite FTS5 archive (`~/.threaddrift/archive.db`) is unencrypted plaintext on disk (`0600` POSIX permissions on macOS/Linux; standard Windows user-profile NTFS permissions on Windows, same boundary as `~/.claude/` and Cursor `state.vscdb`), with sensitive tokens/OTPs scrubbed before write and `secure_delete + VACUUM` run on `forget`/`revoke`.
 - Project filters (`--exclude-project` / `--include-project`) match against workspace cwd on Claude Code and against `sourcePath` on tools that do not store per-thread cwd metadata (Cursor, OpenCode, Antigravity, LM Studio).
 - Regex secret scrubbing is defense-in-depth, not a formal proof against arbitrary novel secret formats or indirect prompt injection. Keep `mcpAccess` on `titles-only` or `snippets` if you connect untrusted agents.
+
+## Contributing: Coding-Agent Log Adapters Wanted
+
+Want ThreadDrift to rescue and auto-chapter transcripts from **Aider**, **Cline**, **Roo Code**, **Zed**, **Windsurf**, **Goose**, or **Continue.dev**?
+
+Read [CONTRIBUTING.md](./CONTRIBUTING.md) (*"How to Fork & Add a Coding-Agent Log Adapter"*) to add a strictly read-only, `OTP_LEAK_COUNT=0` log parser in ~40 lines and run `node --test ./test/threaddrift.test.mjs` locally with zero setup.
 
 ## Support & Optional Pro Roadmap
 

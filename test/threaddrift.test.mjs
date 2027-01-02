@@ -12,6 +12,7 @@ import { MCP_TOOLS, THREADDRIFT_VERSION, handleMcpRequest } from '../src/mcp-ser
 import {
   discoverLocalSources,
   parseAntigravityFile,
+  parseClaudeCodeFile,
   parseCursorDb,
   parseExportConversationsFile,
   parseLmStudioFile,
@@ -655,6 +656,156 @@ test('CLI flag validation, standalone policy flags, source typo rejection, -- en
   }
 });
 
+test('doctor/--doctor zero-write diagnostics and malformed/truncated JSONL + null-record parser resilience', () => {
+  const tmp = makeTempDir();
+  try {
+    const dataDir = path.join(tmp, 'data');
+    const claudeDir = path.join(tmp, 'claude');
+
+    // 1. doctor before any consent/sync writes ZERO files to disk (neither policy.json nor archive.db)
+    const docCold = spawnSync(
+      process.execPath,
+      [BIN_PATH, 'doctor', '--data-dir', dataDir, '--claude-dir', claudeDir, '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(docCold.status, 0, `stderr: ${docCold.stderr}`);
+    assert.equal(docCold.stderr, '');
+    const coldJson = JSON.parse(docCold.stdout);
+    assert.equal(coldJson.ok, true);
+    assert.equal(coldJson.zeroDiskWrites, true);
+    assert.equal(coldJson.archive.exists, false);
+    assert.equal(coldJson.archive.integrity, 'not_created_yet');
+    assert.equal(coldJson.mcpTools.length, 4);
+    assert.equal(fs.existsSync(path.join(dataDir, 'archive.db')), false, 'doctor must never create archive.db');
+    assert.equal(fs.existsSync(path.join(dataDir, 'policy.json')), false, 'doctor must never create policy.json');
+
+    // 2. Truncated JSONL with UTF-8 BOM, NUL bytes, valid-JSON null/number/array lines, and torn final line
+    const tornClaudePath = path.join(claudeDir, 'proj', 'torn-sess.jsonl');
+    fs.mkdirSync(path.dirname(tornClaudePath), { recursive: true });
+    fs.writeFileSync(
+      tornClaudePath,
+      '\uFEFF' +
+        [
+          'null',
+          '12345',
+          '["unexpected","array"]',
+          '"bare string"',
+          '{corrupt-unclosed-line',
+          JSON.stringify({
+            type: 'user',
+            sessionId: 'torn-sess',
+            cwd: 'C:\\work\\resilient',
+            timestamp: 'not-a-valid-date',
+            message: { role: 'user', content: 'Rescue D1 schema from torn log\0' },
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            sessionId: 'torn-sess',
+            timestamp: '2027-01-01T12:00:00Z',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'Recovered 005_rescue.sql cleanly.' }] },
+          }),
+          '{"type":"assistant","message":{"content":"truncated-eof',
+        ].join('\n'),
+      'utf8',
+    );
+
+    const parsedClaude = parseClaudeCodeFile(tornClaudePath);
+    assert.ok(parsedClaude, 'parseClaudeCodeFile must rescue valid turns from torn/null-laced JSONL');
+    assert.equal(parsedClaude.sessionId, 'torn-sess');
+    assert.equal(parsedClaude.turns.length, 1);
+    assert.match(parsedClaude.turns[0].userText, /Rescue D1 schema/);
+
+    // 3. Antigravity transcript.jsonl with null lines, invalid timestamps, null tool_calls, and torn tail
+    const tornAgPath = path.join(tmp, 'brain', 'ag-torn-1', '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(tornAgPath), { recursive: true });
+    fs.writeFileSync(
+      tornAgPath,
+      '\uFEFF' +
+        [
+          'null',
+          '[]',
+          JSON.stringify({
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            created_at: 'bad-ts',
+            content: 'Audit src/parsers.mjs for truncated logs',
+          }),
+          JSON.stringify({
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            created_at: '2027-01-01T12:05:00Z',
+            content: 'Hardened src/parsers.mjs.',
+            tool_calls: [null, 42, { name: 'edit_file', args: { Path: 'src/parsers.mjs' } }],
+          }),
+          '{"source":"MODEL","truncated',
+        ].join('\n'),
+      'utf8',
+    );
+    const parsedAg = parseAntigravityFile(tornAgPath);
+    assert.ok(parsedAg);
+    assert.equal(parsedAg.turns.length, 1);
+    assert.ok(parsedAg.turns[0].paths.includes('parsers.mjs'));
+
+    // 4. LM Studio & Claude export with null message entries and UTF-8 BOM
+    const lmNullPath = path.join(tmp, 'lm-null.json');
+    fs.writeFileSync(
+      lmNullPath,
+      '\uFEFF' +
+        JSON.stringify({
+          name: 'Null resilient',
+          messages: [
+            null,
+            { role: 'user', content: 'Test null message guard' },
+            null,
+            { role: 'assistant', content: 'Survived null entries.' },
+          ],
+        }),
+      'utf8',
+    );
+    assert.equal(parseLmStudioFile(lmNullPath).turns.length, 1);
+
+    const expNullPath = path.join(tmp, 'claude-exp-null.json');
+    fs.writeFileSync(
+      expNullPath,
+      '\uFEFF' +
+        JSON.stringify([
+          {
+            uuid: 'ce-1',
+            name: 'Export resilient',
+            chat_messages: [
+              null,
+              { sender: 'human', text: 'Export turn 1' },
+              null,
+              { sender: 'assistant', text: 'Export reply 1' },
+            ],
+          },
+        ]),
+      'utf8',
+    );
+    assert.equal(parseExportConversationsFile(expNullPath).length, 1);
+
+    // 5. Sync torn Claude log and verify --doctor reports archive integrity === "ok"
+    savePolicy({ ...createDefaultPolicy(), consentGranted: true, allowedSources: ['claude-code'] }, dataDir);
+    const syncRes = spawnSync(
+      process.execPath,
+      [BIN_PATH, 'sync', '--data-dir', dataDir, '--claude-dir', claudeDir, '--json'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(syncRes.status, 0);
+
+    const docWarm = spawnSync(
+      process.execPath,
+      [BIN_PATH, '--doctor', '--data-dir', dataDir, '--claude-dir', claudeDir],
+      { encoding: 'utf8' },
+    );
+    assert.equal(docWarm.status, 0);
+    assert.match(docWarm.stdout, /Verdict: HEALTHY/);
+    assert.match(docWarm.stdout, /integrity=ok, threads=1/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('repository hygiene: 0 dependencies, >=22.13.0 engine, LF CLI with pre-import version guard, server.json parity, and 0 dashes', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const srv = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'server.json'), 'utf8'));
@@ -668,18 +819,23 @@ test('repository hygiene: 0 dependencies, >=22.13.0 engine, LF CLI with pre-impo
   assert.equal(binBuf.includes('\r\n'), false, 'bin/threaddrift.mjs must use LF line endings');
   // Ensure version check + SQLite ExperimentalWarning suppression precede dynamic ../src/ imports
   assert.equal(/^import\s+.*from\s+['"]\.\.\/src\//m.test(binBuf), false, 'bin/threaddrift.mjs must not statically import ../src/ before checkNodeVersion()');
+  assert.equal(/^import\s+.*from\s+['"]node:sqlite['"]/m.test(binBuf), false, 'bin/threaddrift.mjs must not statically import node:sqlite before suppressSqliteExperimentalWarning()');
   assert.match(binBuf, /checkNodeVersion\(\)/);
   assert.match(binBuf, /suppressSqliteExperimentalWarning\(\)/);
 
-  const filesToCheck = [
-    'package.json', 'server.json', 'README.md', 'SECURITY.md', 'TRADEMARK.md', 'CHANGELOG.md',
-    'bin/threaddrift.mjs', 'src/scrubber.mjs', 'src/policy.mjs', 'src/parsers.mjs',
-    'src/drift-engine.mjs', 'src/archive-store.mjs', 'src/sync-engine.mjs',
-    'src/demo-data.mjs', 'src/mcp-server.mjs', 'test/threaddrift.test.mjs',
-  ];
-  for (const rel of filesToCheck) {
-    const full = path.join(REPO_ROOT, rel);
-    if (!fs.existsSync(full)) continue;
+  const allTextFiles = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === '.git' || ent.name === 'node_modules') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (!/\.(?:gif|png|jpg|jpeg|webp|ico)$/i.test(ent.name)) allTextFiles.push(full);
+    }
+  };
+  walk(REPO_ROOT);
+
+  for (const full of allTextFiles) {
+    const rel = path.relative(REPO_ROOT, full);
     const text = fs.readFileSync(full, 'utf8');
     assert.equal(/[\u2013\u2014]/.test(text), false, `Found em/en dash in ${rel}`);
   }
