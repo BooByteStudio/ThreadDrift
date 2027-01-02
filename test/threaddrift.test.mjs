@@ -996,6 +996,23 @@ test('30-case adversarial parser, multi-encoded OTP/JWT/magic-link redaction, an
     executedCases += 1; // Case 30
 
     assert.equal(executedCases, 30, 'Expected all 30 adversarial fuzz cases to execute');
+
+    // Stage A 2027-01-02 regression checks: quoted OTP, ZWSP 2-2-2 spaced OTP, fullwidth digits OTP, and FTS5 MATCH keyword query
+    for (const [needle, sample] of [
+      ['749182', 'OTP="749182"'],
+      ['1\u200B2', 'OTP: 1\u200B2 3\u200B4 5\u200B6'],
+      ['\uFF18\uFF14\uFF17\uFF12\uFF19\uFF11', 'Your verification code is \uFF18\uFF14\uFF17\uFF12\uFF19\uFF11'],
+    ]) {
+      const sOut = scrubText(sample, { redactEmails: true });
+      assert.equal(sOut.includes(needle), false, `Expected redaction for "${sample}", got "${sOut}"`);
+    }
+    const ftsStore = openArchiveStore({ inMemory: true });
+    try {
+      assert.doesNotThrow(() => ftsStore.searchChapters('MATCH foo'));
+      assert.doesNotThrow(() => ftsStore.searchChapters('thread_key:abc'));
+    } finally {
+      ftsStore.close();
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

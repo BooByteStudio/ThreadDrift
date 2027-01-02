@@ -99,9 +99,15 @@ function withReadOnlySqlite(dbPath, fn) {
     try {
       fs.copyFileSync(dbPath, shadowDb);
       for (const suffix of ['-wal', '-shm']) {
-        if (fs.existsSync(dbPath + suffix)) {
-          try { fs.copyFileSync(dbPath + suffix, shadowDb + suffix); } catch {}
-        }
+        const sidecar = dbPath + suffix;
+        try {
+          if (!isUnsafePath(sidecar) && fs.existsSync(sidecar)) {
+            const sideStat = fs.lstatSync(sidecar);
+            if (!sideStat.isSymbolicLink() && sideStat.isFile()) {
+              fs.copyFileSync(sidecar, shadowDb + suffix);
+            }
+          }
+        } catch {}
       }
       const db = new DatabaseSync(shadowDb, { readOnly: true });
       try {

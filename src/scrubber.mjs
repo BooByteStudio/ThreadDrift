@@ -124,8 +124,12 @@ const SECRET_RULES = [
   },
   {
     name: 'zwsp_otp',
-    re: /(?<![A-Za-z0-9])(?:G[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*[-\s][\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*)?(?=[\d\-]{1,8}[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+[\d\-])\d(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d){2}(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*[-\s][\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d){2}|(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d){1,5})(?!\d)/gi,
-    replace: () => '[REDACTED_OTP]',
+    re: /(?<![A-Za-z0-9])(?:G[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*[-\s][\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*)?(?=[\d\-\s]{1,12}[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+[\d\-\s])\d(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d)*(?:(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*[-\s][\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d)*){1,5}|(?:[\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]*\d){3,7})(?!\d)/gi,
+    replace: (m) => {
+      const digits = m.replace(/[^\d]/g, '');
+      if (digits.length < 4 || digits.length > 8) return m;
+      return '[REDACTED_OTP]';
+    },
   },
   {
     name: 'google_g_otp',
@@ -134,23 +138,23 @@ const SECRET_RULES = [
   },
   {
     name: 'code_hyphen_otp',
-    re: /(\b(?:code|otp|2fa|mfa|pin|passcode|totp)\s*(?:is\s*)?[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?\d{3}-\d{3}\b/gi,
-    replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
+    re: /(\b(?:code|otp|2fa|mfa|pin|passcode|totp)\s*(?:is\s*)?[:=\-]?\s*["']?)(?:[A-Za-z]{1,4}-)?\d{3}-\d{3}\b(["']?)/gi,
+    replace: (_m, prefix, suffix) => `${prefix}[REDACTED_OTP]${suffix}`,
   },
   {
     name: 'otp_label_direct',
-    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code\s+is|code|number)?\s*[:=\-]?\s*)(?:[A-Za-z]{1,4}-)?(?:(?:\d\s+){5}\d|\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
-    replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
+    re: /(\b(?:otp|2fa|mfa|pin|passcode|totp)\b\s*(?:is|code\s+is|code|number)?\s*[:=\-]?\s*["']?)(?:[A-Za-z]{1,4}-)?(?:(?:\d\s+){5}\d|\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b(["']?)/gi,
+    replace: (_m, prefix, suffix) => `${prefix}[REDACTED_OTP]${suffix}`,
   },
   {
     name: 'otp_code',
-    re: /(\b(?:verification|security|login|sign[- ]?in|one[- ]?time|2fa|mfa|passcode|otp|auth(?:entication)?|confirm(?:ation)?)\s+(?:code|pin|number|token)\b[^\d\n]{0,28})(?:[A-Za-z]{1,4}-)?(?:(?:\d\s+){5}\d|\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
-    replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
+    re: /(\b(?:verification|security|login|sign[- ]?in|one[- ]?time|2fa|mfa|passcode|otp|auth(?:entication)?|confirm(?:ation)?)\s+(?:code|pin|number|token)\b[^\d\n\uFF10-\uFF19]{0,28}["']?)(?:[A-Za-z]{1,4}-)?(?:(?:[\d\uFF10-\uFF19]\s+){5}[\d\uFF10-\uFF19]|[\d\uFF10-\uFF19]{2}\s+[\d\uFF10-\uFF19]{2}\s+[\d\uFF10-\uFF19]{2}|[\d\uFF10-\uFF19]{3}[-\s][\d\uFF10-\uFF19]{3}|[\d\uFF10-\uFF19]{4,8})(?![\d\uFF10-\uFF19])(["']?)/gi,
+    replace: (_m, prefix, suffix) => `${prefix}[REDACTED_OTP]${suffix}`,
   },
   {
     name: 'short_code_phrase',
-    re: /(\byour\s+(?:[\w-]+\s+)?code(?:\s+is)?\s*(?:[:=\-]\s*|\s+))(?:[A-Za-z]{1,4}-)?(?:(?:\d\s+){5}\d|\d{2}\s+\d{2}\s+\d{2}|\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
-    replace: (_m, prefix) => `${prefix}[REDACTED_OTP]`,
+    re: /(\byour\s+(?:[\w-]+\s+)?code(?:\s+is)?\s*(?:[:=\-]\s*|\s+)["']?)(?:[A-Za-z]{1,4}-)?(?:(?:[\d\uFF10-\uFF19]\s+){5}[\d\uFF10-\uFF19]|[\d\uFF10-\uFF19]{2}\s+[\d\uFF10-\uFF19]{2}\s+[\d\uFF10-\uFF19]{2}|[\d\uFF10-\uFF19]{3}[-\s][\d\uFF10-\uFF19]{3}|[\d\uFF10-\uFF19]{4,8})(?![\d\uFF10-\uFF19])(["']?)/gi,
+    replace: (_m, prefix, suffix) => `${prefix}[REDACTED_OTP]${suffix}`,
   },
 ];
 
